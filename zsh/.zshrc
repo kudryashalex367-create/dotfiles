@@ -184,3 +184,6 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # Промпт Starship (конфиг — ~/.config/starship.toml)
 eval "$(starship init zsh)"
+
+# SLSsteam: Add wrapper to PATH
+export PATH="$HOME/.local/share/SLSsteam/path:$PATH"

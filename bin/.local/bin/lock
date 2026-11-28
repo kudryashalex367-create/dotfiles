@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# ~/.local/bin/lock — сброс раскладки на английскую и запуск hyprlock.
+set -euo pipefail
+
+if command -v mmsg >/dev/null 2>&1; then
+    mmsg dispatch switch_keyboard_layout,0 >/dev/null 2>&1 || true
+fi
+
+pidof hyprlock >/dev/null || hyprlock
