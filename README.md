@@ -133,7 +133,7 @@
 
 ### ಠ_ಠ Двухэтажный экран блокировки (Hyprlock)
 
-<img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/9035e268-c086-4862-8dbb-2e5b9dc99303" />
+<img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/d2ea0092-c73c-46d8-9994-05a47ff85a14" />
 
 ### (๑•̀ㅂ•́)و Всплывающая шпаргалка по хоткеям (Fuzzel + keybinds)
 
