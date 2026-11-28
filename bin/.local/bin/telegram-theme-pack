@@ -40,28 +40,29 @@ mkdir -p "$state_dir"
 # Без background.jpg Telegram считает архив повреждённым (Bad theme content size: 0)
 # и откатывается на дефолтную классическую светлую тему с зелёным фоном.
 # Чтобы не перекрывать чат обоями рабочего стола, генерируем сплошной тёмный фон цвета windowBg.
+bg_color=$(grep -m1 -E '^windowBg:[[:space:]]*#[0-9a-fA-F]{6};' "$colors_file" | grep -oE '#[0-9a-fA-F]{6}' || true)
+[[ -z "$bg_color" ]] && bg_color="#18120f"
+
+bg_file="$state_dir/background.jpg"
+if command -v magick >/dev/null 2>&1; then
+    magick -size 64x64 "xc:$bg_color" "$bg_file"
+elif command -v convert >/dev/null 2>&1; then
+    convert -size 64x64 "xc:$bg_color" "$bg_file"
+elif command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -y -f lavfi -i "color=c=$bg_color:s=64x64" -frames:v 1 "$bg_file" >/dev/null 2>&1
+else
+    echo "Нет инструмента для генерации фона темы (magick/convert/ffmpeg)" >&2
+    exit 1
+fi
+
 python3 - <<EOF
-import os, re, zipfile
-from PIL import Image
+import os, zipfile
 
 colors_file = "$colors_file"
 theme_file = "$theme_file"
 state_dir = "$state_dir"
 tdesktop_theme_file = os.path.join(state_dir, "colors.tdesktop-theme")
 bg_file = os.path.join(state_dir, "background.jpg")
-
-bg_color = "#18120f"
-if os.path.exists(colors_file):
-    with open(colors_file, "r", encoding="utf-8") as f:
-        for line in f:
-            m = re.match(r"^windowBg:\s*(#[0-9a-fA-F]{6});", line)
-            if m:
-                bg_color = m.group(1)
-                break
-
-# Генерируем сплошной фоновый тайл цвета windowBg (без растягивания обоев)
-img = Image.new("RGB", (64, 64), color=bg_color)
-img.save(bg_file, "JPEG", quality=95)
 
 # Копируем палитру с именем colors.tdesktop-theme
 with open(colors_file, "r", encoding="utf-8") as src, open(tdesktop_theme_file, "w", encoding="utf-8") as dst:
@@ -72,8 +73,7 @@ with zipfile.ZipFile(theme_file, "w", compression=zipfile.ZIP_DEFLATED) as z:
     z.write(tdesktop_theme_file, arcname="colors.tdesktop-theme")
     z.write(bg_file, arcname="background.jpg")
 
-if os.path.exists(bg_file):
-    os.remove(bg_file)
+os.remove(bg_file)
 EOF
 
 # Уведомление отправляем ТОЛЬКО при явном вызове с --open или если запущено вручную,
