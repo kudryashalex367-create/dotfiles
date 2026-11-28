@@ -11,13 +11,13 @@ $username$hostname$directory$git_branch$git_status$cmd_duration$status$line_brea
 right_format = "$time"
 
 [palettes.material]
-lavender = "#ffdca7"
-mauve    = "#e1c293"
-text     = "#ebe1d5"
-green    = "#c9e5ff"
-yellow   = "#f5bd5a"
+lavender = "#ffe45b"
+mauve    = "#d7c781"
+text     = "#e9e2d1"
+green    = "#c8e8ff"
+yellow   = "#e3c61f"
 red      = "#ffb4ab"
-dim      = "#d3c4b1"
+dim      = "#cec6ad"
 
 [username]
 show_always = false
