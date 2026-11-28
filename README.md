@@ -24,6 +24,7 @@
 - [Характеристики системы](#specs)
 - [Ключевые особенности](#features)
 - [Структура репозитория](#structure)
+- [Скриншоты](#screenshots)
 - [Горячие клавиши](#hotkeys)
 - [Скрипты и автоматизация](#scripts)
 - [Шелл, алиасы и медиа-пайплайн](#shell)
@@ -116,6 +117,35 @@
 ├── install.sh                  # Скрипт развёртывания через GNU Stow
 └── AGENTS.md                   # Единый регламент и правила для AI-агентов
 ```
+
+---
+
+<a id="screenshots"></a>
+## (☞ﾟヮﾟ)☞ Скриншоты
+
+### (ง •̀_•́)ง Kitty (Динамическая тема)
+
+<img width="1920" height="1080" alt="kitty_showcase" src="https://github.com/user-attachments/assets/3e5fdd3c-cf52-422c-809b-63b5e370efde" />
+
+### ヽ(´▽`)/ Меню приложений Fuzzel
+
+<img width="1920" height="1080" alt="fuzzel_showcase" src="https://github.com/user-attachments/assets/4631dbc7-7d97-4210-92fb-0f50617a6963" />
+
+### ಠ_ಠ Двухэтажный экран блокировки (Hyprlock)
+
+<img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/9035e268-c086-4862-8dbb-2e5b9dc99303" />
+
+### (๑•̀ㅂ•́)و Всплывающая шпаргалка по хоткеям (Fuzzel + keybinds)
+
+<img width="1920" height="1080" alt="keybinds_showcase" src="https://github.com/user-attachments/assets/aac3ccf6-1437-42ee-9e94-db56de700452" />
+
+### (•̀ᴗ•́)و Центр управления Quick Settings (Fuzzel + Hub)
+
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/fe4160f9-bee6-489e-979d-09d33816980d" />
+
+### ( ˘▽˘)っ Тёмная тема Telegram Desktop (Material You)
+
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/a3cf759e-d49a-4c89-b0ca-c9e16c654507" />
 
 ---
 
