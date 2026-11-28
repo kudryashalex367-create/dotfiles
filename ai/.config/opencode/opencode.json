@@ -39,6 +39,7 @@
     },
     "horizon": {
       "type": "local",
+      "enabled": false,
       "command": [
         "horizon-launcher",
         "mcp"
@@ -46,6 +47,7 @@
     },
     "playwright": {
       "type": "local",
+      "enabled": false,
       "command": [
         "npx",
         "@playwright/mcp@latest",
