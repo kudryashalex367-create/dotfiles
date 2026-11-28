@@ -125,7 +125,7 @@
 
 ### (ง •̀_•́)ง Kitty (Динамическая тема)
 
-<img width="1920" height="1080" alt="kitty_showcase" src="https://github.com/user-attachments/assets/3e5fdd3c-cf52-422c-809b-63b5e370efde" />
+![Uploading image.png…]()
 
 ### ヽ(´▽`)/ Меню приложений Fuzzel
 
