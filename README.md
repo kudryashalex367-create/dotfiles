@@ -125,11 +125,11 @@
 
 ### (ง •̀_•́)ง Kitty (Динамическая тема)
 
-![Uploading image.png…]()
+<img width="1920" height="1080" alt="изображение" src="https://github.com/user-attachments/assets/958056e1-8061-4afd-a8a9-b45cb8fe7f27" />
 
 ### ヽ(´▽`)/ Меню приложений Fuzzel
 
-<img width="1920" height="1080" alt="fuzzel_showcase" src="https://github.com/user-attachments/assets/4631dbc7-7d97-4210-92fb-0f50617a6963" />
+<img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/f181a554-9d16-4ad3-a36e-bb43afb94538" />
 
 ### ಠ_ಠ Двухэтажный экран блокировки (Hyprlock)
 
@@ -137,11 +137,11 @@
 
 ### (๑•̀ㅂ•́)و Всплывающая шпаргалка по хоткеям (Fuzzel + keybinds)
 
-<img width="1920" height="1080" alt="keybinds_showcase" src="https://github.com/user-attachments/assets/aac3ccf6-1437-42ee-9e94-db56de700452" />
+<img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/12df6dd7-4a33-440b-8512-3efd8ce14416" />
 
 ### (•̀ᴗ•́)و Центр управления Quick Settings (Fuzzel + Hub)
 
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/fe4160f9-bee6-489e-979d-09d33816980d" />
+<img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/2c192c7a-f3b1-4991-80c0-3b7fa5958495" />
 
 ### ( ˘▽˘)っ Тёмная тема Telegram Desktop (Material You)
 
