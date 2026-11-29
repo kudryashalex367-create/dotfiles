@@ -125,7 +125,7 @@
 
 ### (ง •̀_•́)ง Kitty (Динамическая тема)
 
-<img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/befad384-06d1-4e94-a0be-ce7ff33d1ee8" />
+<img width="1920" height="1080" alt="изображение" src="https://github.com/user-attachments/assets/958056e1-8061-4afd-a8a9-b45cb8fe7f27" />
 
 ### ヽ(´▽`)/ Меню приложений Fuzzel
 
