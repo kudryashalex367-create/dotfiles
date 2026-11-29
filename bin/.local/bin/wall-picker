@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 
 WALL_DIR="$HOME/wallpapers"
+STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
 
-# Проверяем наличие картинок
-IMAGES=$(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.webp" \) -exec basename {} \; | sort)
+# Проверяем наличие картинок (одним проходом, без подпроцессов на каждый файл)
+IMAGES=$(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.webp" \) -printf '%f\n' | sort)
 
 if [ -z "$IMAGES" ]; then
     notify-send -a "Обои" "(╥﹏╥) Папка пуста" "Закиньте картинки в ~/wallpapers!"
@@ -18,23 +19,30 @@ SELECTED=$(echo "$IMAGES" | fuzzel -d -p "󰸉 Обои ❯ " -w 35 -l 10)
 
 FULL_PATH="$WALL_DIR/$SELECTED"
 
-# Запуск демона awww, если не запущен
+# Запуск демона awww, если не запущен (ждём готовности вместо фиксированного sleep)
 if ! pgrep -x "awww-daemon" > /dev/null; then
-    awww-daemon &
-    sleep 0.15
+    awww-daemon >/dev/null 2>&1 &
+    for _ in {1..40}; do
+        awww query >/dev/null 2>&1 && break
+        sleep 0.05
+    done
 fi
 
-# Плавная смена обоев шторкой на 144 Гц
-awww img "$FULL_PATH" --transition-type wipe --transition-step 90 --transition-fps 144
-mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
-printf '%s\n' "$FULL_PATH" > "${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors/last_awww" 2>/dev/null || true
+# Короткая шторка на 144 Гц: 0.8 с вместо 3 с по умолчанию — без лагов
+awww img "$FULL_PATH" --transition-type wipe --transition-step 90 \
+    --transition-fps 144 --transition-duration 0.8
+
+mkdir -p "$STATE_DIR"
+printf '%s\n' "$FULL_PATH" > "$STATE_DIR/last_awww" 2>/dev/null || true
 
 # Синхронизация с GNOME
 gsettings set org.gnome.desktop.background picture-uri "file://$FULL_PATH" 2>/dev/null
 gsettings set org.gnome.desktop.background picture-uri-dark "file://$FULL_PATH" 2>/dev/null
 
-# Перегенерация палитры под новые обои (обои уже поставлены)
-"$HOME/.local/bin/wall-colors" --colors-only "$FULL_PATH" >/dev/null 2>&1 || \
-    notify-send -u low -a "Обои" "(>_<) matugen" "matugen не смог перекрасить"
+# Палитра считается в фоне с низким приоритетом, чтобы не дёргать анимацию обоев
+(
+    setsid -w nice -n 10 ionice -c 3 "$HOME/.local/bin/wall-colors" --colors-only "$FULL_PATH" >/dev/null 2>&1 || \
+        notify-send -u low -a "Обои" "(>_<) matugen" "matugen не смог перекрасить"
+) &
 
 notify-send -a "Обои" "(◕‿◕) Обои обновлены" "$SELECTED"

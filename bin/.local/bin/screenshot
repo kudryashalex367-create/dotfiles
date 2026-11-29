@@ -3,6 +3,30 @@ DIR="$HOME/Pictures/Screenshots"
 mkdir -p "$DIR"
 FILE="$DIR/Screenshot_$(date +%Y-%m-%d_%H-%M-%S).png"
 
+# Mango: горячий угол слева сверху открывает overview, как только курсор туда
+# заезжает при выделении области. Гасим его на время скриншота и возвращаем
+# обратно через trap — в том числе при отмене slurp (Escape) или ошибке.
+HOTAREA_DISABLED=0
+
+hotarea_set() {
+    command -v mmsg >/dev/null 2>&1 || return 1
+    mmsg dispatch setoption,enable_hotarea,"$1" >/dev/null 2>&1
+}
+
+hotarea_restore() {
+    (( HOTAREA_DISABLED )) && hotarea_set 1
+    return 0
+}
+
+case "$1" in
+    area|window)
+        if hotarea_set 0; then
+            HOTAREA_DISABLED=1
+            trap hotarea_restore EXIT
+        fi
+        ;;
+esac
+
 case "$1" in
     area)
         GEOM=$(slurp) || exit 0

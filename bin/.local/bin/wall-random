@@ -16,6 +16,7 @@ notify_once() {
 
 # Директория с обоями
 WALL_DIR="$HOME/wallpapers"
+STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
 
 # Проверяем, существует ли папка
 if [ ! -d "$WALL_DIR" ]; then
@@ -24,7 +25,7 @@ if [ ! -d "$WALL_DIR" ]; then
 fi
 
 # Находим все картинки (jpg, png, webp) и выбираем одну случайную через shuf
-RANDOM_WALL=$(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.webp" \) | shuf -n 1)
+RANDOM_WALL=$(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.webp" \) -print | shuf -n 1)
 
 # Если ничего не нашли — выходим
 if [ -z "$RANDOM_WALL" ]; then
@@ -32,24 +33,30 @@ if [ -z "$RANDOM_WALL" ]; then
     exit 1
 fi
 
-# Запуск демона awww, если не запущен
+# Запуск демона awww, если не запущен (ждём готовности вместо фиксированного sleep)
 if ! pgrep -x "awww-daemon" > /dev/null; then
-    awww-daemon &
-    sleep 0.15
+    awww-daemon >/dev/null 2>&1 &
+    for _ in {1..40}; do
+        awww query >/dev/null 2>&1 && break
+        sleep 0.05
+    done
 fi
 
-# 1. Загружаем обои через awww с кинематографичной wipe-шторкой
-awww img "$RANDOM_WALL" --transition-type wipe --transition-fps 144 --transition-duration 1.2
-mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
-printf '%s\n' "$RANDOM_WALL" > "${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors/last_awww" 2>/dev/null || true
+# 1. Загружаем обои через awww: 144 Гц и 0.8 с — плавно, но без лагов
+awww img "$RANDOM_WALL" --transition-type wipe --transition-step 90 \
+    --transition-fps 144 --transition-duration 0.8
+mkdir -p "$STATE_DIR"
+printf '%s\n' "$RANDOM_WALL" > "$STATE_DIR/last_awww" 2>/dev/null || true
 
 # 2. Синхронизируем с GNOME (на случай переключения в сессию №3)
 gsettings set org.gnome.desktop.background picture-uri "file://$RANDOM_WALL"
 gsettings set org.gnome.desktop.background picture-uri-dark "file://$RANDOM_WALL"
 
-# 3. Перегенерируем палитру из нового цвета обоев (обои уже поставлены выше)
-"$HOME/.local/bin/wall-colors" --colors-only "$RANDOM_WALL" >/dev/null 2>&1 || \
-    notify_once "(>_<) matugen" "matugen не смог перекрасить (проверь ~/.config/matugen)" low 5000
+# 3. Палитру считаем в фоне с низким приоритетом, чтобы не дёргать анимацию
+(
+    setsid -w nice -n 10 ionice -c 3 "$HOME/.local/bin/wall-colors" --colors-only "$RANDOM_WALL" >/dev/null 2>&1 || \
+        notify_once "(>_<) matugen" "matugen не смог перекрасить (проверь ~/.config/matugen)" low 5000
+) &
 
 WALL_NAME=$(basename "$RANDOM_WALL")
 notify_once "(◕‿◕) Обои обновлены" "$WALL_NAME" normal 2500

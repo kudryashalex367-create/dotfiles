@@ -26,7 +26,7 @@ if command -v awww >/dev/null 2>&1; then
     if [[ "$img" != "$last_awww" ]]; then
         for _ in {1..20}; do
             if awww query >/dev/null 2>&1; then
-                awww img "$img" 2>/dev/null && printf '%s\n' "$img" > "$last_awww_file"
+                awww img "$img" --transition-type none 2>/dev/null && printf '%s\n' "$img" > "$last_awww_file"
                 break
             fi
             sleep 0.1
@@ -42,13 +42,11 @@ matugen image "$img" --mode dark --type scheme-fidelity --prefer saturation </de
 makoctl reload 2>/dev/null || true
 pkill -SIGUSR1 -x kitty 2>/dev/null || true
 
-# 4. Композитор: Hyprland читает colors.lua, Mango — colors.conf.
-# Перечитываем конфиг, чтобы подхватить только что перезаписанные matugen цвета.
+# 4. Композитор: Hyprland перечитываем вручную. Mango подхватывает
+# изменённый colors.conf сам через config watcher.
 reload_wm() {
     if command -v hyprctl >/dev/null 2>&1 && hyprctl version >/dev/null 2>&1; then
         hyprctl reload >/dev/null 2>&1 || true
-    elif command -v mmsg >/dev/null 2>&1; then
-        mmsg dispatch reload_config >/dev/null 2>&1 || true
     fi
 }
 reload_wm
