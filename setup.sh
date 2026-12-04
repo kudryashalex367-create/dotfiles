@@ -42,32 +42,34 @@ AUR_HELPER=""
 SUDO_KEEPALIVE_PID=""
 
 UI_TTY=0
-UI_COLS="${COLUMNS:-80}"
+UI_COLS="${COLUMNS:-}"
 UI_UTF8=0
 if [[ -t 1 && "${TERM:-dumb}" != "dumb" ]]; then
     UI_TTY=1
+    [[ -n "$UI_COLS" ]] || UI_COLS="$(tput cols 2>/dev/null || true)"
 fi
-[[ "$UI_COLS" =~ ^[0-9]+$ ]] || UI_COLS=80
+if [[ "$UI_COLS" =~ ^[1-9][0-9]{0,3}$ ]]; then :; else UI_COLS=80; fi
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-    *UTF-8*|*utf8*|*UTF8*) UI_UTF8=1 ;;
+    *UTF-8*|*utf8*|*UTF8*) (( UI_TTY )) && UI_UTF8=1 ;;
 esac
 if (( UI_UTF8 )); then
-    UI_OK="✓"; UI_SKIP="↷"; UI_FAIL="✗"; UI_ARROW="→"; UI_SEP="·"
-    UI_BAR_FILLED="█"; UI_BAR_EMPTY="░"; UI_RULE_CHAR="─"
+    UI_OK="✓"; UI_SKIP="↷"; UI_FAIL="✗"; UI_ARROW="›"; UI_SEP="·"
+    UI_BAR_FILLED="━"; UI_BAR_EMPTY="┄"; UI_RULE_CHAR="─"; UI_RAIL="│"
+    UI_FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 else
-    UI_OK="OK"; UI_SKIP="--"; UI_FAIL="!!"; UI_ARROW="->"; UI_SEP="|"
-    UI_BAR_FILLED="#"; UI_BAR_EMPTY="-"; UI_RULE_CHAR="-"
+    UI_OK="OK"; UI_SKIP="--"; UI_FAIL="!!"; UI_ARROW=">"; UI_SEP="|"
+    UI_BAR_FILLED="#"; UI_BAR_EMPTY="-"; UI_RULE_CHAR="-"; UI_RAIL="|"
+    UI_FRAMES=('|' / - '\')
 fi
-_rule_width=$((UI_COLS - 4))
-(( _rule_width > 46 )) && _rule_width=46
-(( _rule_width < 20 )) && _rule_width=20
-UI_RULE=""
-for ((_i = 0; _i < _rule_width; _i++)); do UI_RULE+="$UI_RULE_CHAR"; done
 
-if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+if (( UI_TTY )) && [[ -z "${NO_COLOR:-}" ]]; then
     C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
     C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
-    C_BLUE=$'\033[34m'; C_CYAN=$'\033[36m'
+    C_BLUE=$'\033[94m'; C_CYAN=$'\033[96m'
+    if [[ "${TERM:-}" == *256color* || "${COLORTERM:-}" == truecolor ]]; then
+        C_BLUE=$'\033[38;5;33m'; C_CYAN=$'\033[38;5;45m'
+        C_GREEN=$'\033[38;5;84m'; C_YELLOW=$'\033[38;5;221m'; C_RED=$'\033[38;5;204m'
+    fi
 else
     C_RESET=""; C_BOLD=""; C_DIM=""; C_RED=""; C_GREEN=""; C_YELLOW=""
     C_BLUE=""; C_CYAN=""
@@ -101,19 +103,20 @@ EOF
 }
 
 log() {
-    printf '%s\n' "$*"
+    local line="$*" plain="$*"
+    if [[ "$line" == *$'\033'* ]] && { [[ ! -t 1 ]] || [[ "$LOG_FILE" != /dev/null ]]; }; then
+        plain="$(printf '%s' "$line" | sed $'s/\033\\[[0-9;]*[mK]//g')"
+    fi
+    if [[ -t 1 ]]; then printf '%s\n' "$line"; else printf '%s\n' "$plain"; fi
     if [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]]; then
-        local line="$*"
-        if [[ "$line" == *$'\033'* ]]; then
-            line="$(printf '%s' "$line" | sed $'s/\033\\[[0-9;]*[mK]//g')"
-        fi
-        printf '%s\n' "$line" >> "$LOG_FILE" || true
+        printf '%s\n' "$plain" >> "$LOG_FILE" || true
     fi
 }
-info() { log "${C_BLUE}$*${C_RESET}"; }
-warn() { log "${C_YELLOW}предупреждение:${C_RESET} $*"; }
-err() { log "${C_RED}ошибка:${C_RESET} $*" >&2; }
+info() { log "  ${C_BLUE}${UI_RAIL}${C_RESET} $*"; }
+warn() { log "  ${C_YELLOW}! Внимание${C_RESET} $*"; }
+err() { log "  ${C_RED}${UI_FAIL} Ошибка${C_RESET} $*" >&2; }
 die() {
+    if (( STEP_START > 0 )); then step_fail "$CURRENT_STEP" >&2; fi
     err "$*"
     [[ -n "${CURRENT_STEP:-}" ]] && err "шаг: $CURRENT_STEP"
     [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]] && err "лог: $LOG_FILE"
@@ -139,22 +142,76 @@ _elapsed_since() {
     _format_duration "$(( $(_now) - start ))"
 }
 
-_rule() { log "${C_DIM}  ${UI_RULE}${C_RESET}"; }
+_rule() {
+    local width=$((UI_COLS - 4)) line
+    (( width > 58 )) && width=58
+    (( width < 1 )) && width=1
+    printf -v line '%*s' "$width" ''
+    log "  ${C_BLUE}${line// /$UI_RULE_CHAR}${C_RESET}"
+}
+
+_banner() {
+    local mode="Установка"
+    if (( MONITOR_ONLY )); then mode="Настройка мониторов"; fi
+    if (( DRY_RUN )); then
+        if (( MONITOR_ONLY )); then mode="Мониторы ${UI_SEP} DRY RUN"; else mode="DRY RUN"; fi
+    fi
+    log ""
+    if (( UI_TTY && UI_COLS >= 44 )); then
+        _rule
+        log "  ${C_CYAN}    /\\    ${C_RESET}"
+        log "  ${C_CYAN}   /  \\   ${C_RESET} ${C_BOLD}Z E V 1 C E  /  D O T F I L E S${C_RESET}"
+        log "  ${C_BLUE}  / /\\ \\  ${C_RESET} ${C_DIM}Arch Linux ${UI_SEP} Wayland${C_RESET}"
+        log "  ${C_BLUE} /_/  \\_\\ ${C_RESET} ${C_YELLOW}${mode}${C_RESET}"
+        _rule
+    else
+        log "  ${C_BOLD}zev1ce / dotfiles${C_RESET}"
+        log "  Arch Linux ${UI_SEP} $mode"
+    fi
+}
+
 _section() {
     log ""
-    log "${C_BOLD}${C_CYAN}$*${C_RESET}"
+    log "  ${C_CYAN}${UI_ARROW}${C_RESET} ${C_BOLD}$*${C_RESET}"
     _rule
 }
 
+_field() {
+    log "  ${C_DIM}${UI_RAIL} $1:${C_RESET} $2"
+}
+
+_option() {
+    local marker=" " color="$C_DIM" detail="${4:-}"
+    if [[ "$1" == "$2" ]]; then marker="$UI_ARROW"; color="$C_CYAN"; fi
+    local title="  ${color}${marker} [$1]${C_RESET} ${C_BOLD}$3${C_RESET}"
+    if [[ -n "$detail" ]] && (( ${#1} + ${#3} + ${#detail} + 10 >= UI_COLS )); then
+        log "$title"
+        log "        ${C_DIM}$detail${C_RESET}"
+    else
+        log "$title${detail:+ ${C_DIM}${UI_SEP} $detail${C_RESET}}"
+    fi
+}
+
+_prompt() {
+    if [[ -t 2 && -n "$C_CYAN" ]]; then
+        printf '  %s%s%s %s ' "$C_CYAN" "$UI_ARROW" "$C_RESET" "$1"
+    else
+        printf '  %s %s ' "$UI_ARROW" "$1"
+    fi
+}
+
 _spinner() {
-    local pid="$1" label="$2" frames='|/-\' i=0 start
-    start=$(_now)
+    local pid="$1" label="$2" i=0 start=$SECONDS elapsed budget text
     while kill -0 "$pid" 2>/dev/null; do
+        elapsed="$((SECONDS - start))s"
+        budget=$((UI_COLS - ${#elapsed} - 7))
+        text="$label"
+        if (( ${#label} > budget )); then text="${label:0:budget-3}..."; fi
         printf '\r\033[K  %s%s%s %s %s%s%s' \
-            "$C_CYAN" "${frames:i%4:1}" "$C_RESET" "$label" \
-            "$C_DIM" "$(_format_duration "$(( $(_now) - start ))")" "$C_RESET" >&2
+            "$C_CYAN" "${UI_FRAMES[i % ${#UI_FRAMES[@]}]}" "$C_RESET" "$text" \
+            "$C_DIM" "$elapsed" "$C_RESET" >&2
         i=$((i + 1))
-        sleep 0.2
+        sleep 0.1
     done
     printf '\r\033[K' >&2
 }
@@ -163,42 +220,74 @@ step() {
     STEP=$((STEP + 1))
     CURRENT_STEP="$*"
     STEP_START=$(_now)
-    local pct=0 filled empty filled_bar empty_bar bar_width=20
-    (( TOTAL_STEPS > 0 )) && pct=$((PROCESSED * 100 / TOTAL_STEPS))
+    local index
+    printf -v index '%02d/%02d' "$STEP" "$TOTAL_STEPS"
+    log ""
+    log "  ${C_BLUE}[$index]${C_RESET} ${C_BOLD}$*${C_RESET}"
+}
+
+_progress() {
+    local pct=$((PROCESSED * 100 / TOTAL_STEPS)) filled empty filled_bar empty_bar
+    local bar_width=$((UI_COLS - 12))
+    (( bar_width > 32 )) && bar_width=32
+    if (( ! UI_TTY || bar_width < 6 )) || [[ ! -t 1 ]]; then return 0; fi
     (( pct > 100 )) && pct=100
-    if (( UI_COLS >= 100 )); then
-        bar_width=28
-    elif (( UI_COLS < 70 )); then
-        bar_width=12
-    fi
     filled=$((pct * bar_width / 100)); empty=$((bar_width - filled))
     printf -v filled_bar '%*s' "$filled" ''
     printf -v empty_bar '%*s' "$empty" ''
-    filled_bar=${filled_bar// /$UI_BAR_FILLED}
-    empty_bar=${empty_bar// /$UI_BAR_EMPTY}
-    log ""
-    log "${C_BOLD}${C_CYAN}[$STEP/$TOTAL_STEPS]${C_RESET} ${C_BOLD}$*${C_RESET}"
-    log "  ${C_CYAN}${filled_bar}${C_DIM}${empty_bar}${C_RESET} ${C_CYAN}${pct}%${C_RESET} ${C_DIM}${UI_SEP} $(_elapsed_since "$TOTAL_START")${C_RESET}"
+    printf '  %s%s%s%s%s %3d%%\n' "$C_CYAN" "${filled_bar// /$UI_BAR_FILLED}" \
+        "$C_DIM" "${empty_bar// /$UI_BAR_EMPTY}" "$C_RESET" "$pct"
+}
+
+_step_result() {
+    PROCESSED=$((PROCESSED + 1))
+    log "  ${1}$2${C_RESET} $3 ${C_DIM}${UI_SEP} $(_elapsed_since "$STEP_START")${C_RESET}"
+    STEP_START=0
+    _progress
 }
 step_done() {
-    DONE=$((DONE + 1)); PROCESSED=$((PROCESSED + 1))
-    log "  ${C_GREEN}${UI_OK}${C_RESET} $* ${C_DIM}($(_elapsed_since "$STEP_START"))${C_RESET}"
+    DONE=$((DONE + 1))
+    _step_result "$C_GREEN" "$UI_OK" "$*"
 }
 step_skip() {
-    SKIPPED=$((SKIPPED + 1)); PROCESSED=$((PROCESSED + 1))
-    log "  ${C_YELLOW}${UI_SKIP}${C_RESET} $* ${C_DIM}($(_elapsed_since "$STEP_START"))${C_RESET}"
+    SKIPPED=$((SKIPPED + 1))
+    _step_result "$C_YELLOW" "$UI_SKIP" "$*"
 }
 step_fail() {
-    FAILED=$((FAILED + 1)); PROCESSED=$((PROCESSED + 1))
-    log "  ${C_RED}${UI_FAIL}${C_RESET} $* ${C_DIM}($(_elapsed_since "$STEP_START"))${C_RESET}"
+    FAILED=$((FAILED + 1))
+    _step_result "$C_RED" "$UI_FAIL" "$*"
+}
+
+_command() {
+    if (( DRY_RUN )); then
+        log "  ${C_YELLOW}dry-run:${C_RESET} $*"
+    else
+        log "  ${C_DIM}${UI_ARROW} $*${C_RESET}"
+    fi
+}
+
+_package_list() {
+    local width=0 columns=1 i=0 pkg row="" cell
+    for pkg; do
+        if (( ${#pkg} > width )); then width=${#pkg}; fi
+    done
+    width=$((width + 3))
+    if (( UI_TTY && UI_COLS > width + 4 )); then columns=$(((UI_COLS - 5) / width)); fi
+    for pkg; do
+        if (( i == 0 )); then row="$pkg"
+        else
+            printf -v cell '%*s%s' "$((i * width - ${#row}))" '' "$pkg"
+            row+="$cell"
+        fi
+        i=$((i + 1))
+        if (( i == columns )); then info "$row"; i=0; fi
+    done
+    if (( i > 0 )); then info "$row"; fi
 }
 
 run() {
-    log "${C_DIM}${UI_ARROW} $*${C_RESET}"
-    if (( DRY_RUN )); then
-        log "${C_YELLOW}dry-run:${C_RESET} $*"
-        return 0
-    fi
+    _command "$*"
+    (( DRY_RUN )) && return 0
     local rc=0
     set +e
     "$@" 2>&1 | tee -a "$LOG_FILE"
@@ -210,11 +299,8 @@ run() {
 
 run_in() {
     local dir="$1"; shift
-    log "${C_DIM}${UI_ARROW} (cd $dir && $*)${C_RESET}"
-    if (( DRY_RUN )); then
-        log "${C_YELLOW}dry-run:${C_RESET} (cd $dir && $*)"
-        return 0
-    fi
+    _command "(cd $dir && $*)"
+    (( DRY_RUN )) && return 0
     local rc=0
     set +e
     ( cd "$dir" && "$@" ) 2>&1 | tee -a "$LOG_FILE"
@@ -226,8 +312,7 @@ run_in() {
 
 run_root() {
     if (( DRY_RUN )); then
-        log "${C_DIM}${UI_ARROW} sudo $*${C_RESET}"
-        log "${C_YELLOW}dry-run:${C_RESET} sudo $*"
+        _command "sudo $*"
         return 0
     fi
     sudo -v || die "не удалось получить sudo"
@@ -249,14 +334,14 @@ run_quiet() {
         run "$@"
         return $?
     fi
-    log "  ${C_DIM}${UI_ARROW}${C_RESET} $label"
+    info "$label"
     { printf '\n[%s] ' "$label"; printf '%q ' "$@"; printf '\n'; } >> "$LOG_FILE"
     local tmp rc pid
     tmp="$(mktemp)"
     set +e
     "$@" >"$tmp" 2>&1 &
     pid=$!
-    if (( UI_TTY )); then
+    if (( UI_TTY && UI_COLS >= 24 )) && [[ -t 2 && -n "$C_CYAN" ]]; then
         _spinner "$pid" "$label"
     fi
     wait "$pid"
@@ -392,9 +477,10 @@ EOF
 
 branch_status() {
     case "$1" in
-        main) echo "Current / Recommended" ;;
-        niri|hyprland) echo "Legacy / Not actively maintained" ;;
-        *) echo "unknown" ;;
+        main) echo "MangoWC (main)" ;;
+        niri) echo "Niri (legacy)" ;;
+        hyprland) echo "Hyprland (legacy)" ;;
+        *) echo "$1" ;;
     esac
 }
 
@@ -403,16 +489,14 @@ choose_branch() {
     if [[ -n "${STATE_BRANCH:-}" && "$ASSUME_YES" -eq 1 ]]; then BRANCH="$STATE_BRANCH"; return 0; fi
     if (( ASSUME_YES )); then BRANCH="main"; return 0; fi
 
-    cat <<'EOF'
-Выберите конфигурацию окружения:
-  1) MangoWC   — Current / Recommended
-  2) Niri      — Legacy / Not actively maintained
-  3) Hyprland  — Legacy / Not actively maintained
-EOF
     local default_choice="1" answer
     [[ "${STATE_BRANCH:-}" == "niri" ]] && default_choice="2"
     [[ "${STATE_BRANCH:-}" == "hyprland" ]] && default_choice="3"
-    read -r -p "Выбор [$default_choice]: " answer || true
+    _section "Выбор окружения"
+    _option 1 "$default_choice" MangoWC "рекомендуется"
+    _option 2 "$default_choice" Niri "legacy"
+    _option 3 "$default_choice" Hyprland "legacy"
+    read -r -p "$(_prompt "Окружение [$default_choice]:")" answer || true
     answer="${answer:-$default_choice}"
     case "$answer" in
         1|main|mango|mangowc) BRANCH="main" ;;
@@ -427,14 +511,12 @@ choose_profile() {
     if [[ -n "${STATE_PROFILE:-}" && "$ASSUME_YES" -eq 1 ]]; then PROFILE="$STATE_PROFILE"; return 0; fi
     if (( ASSUME_YES )); then PROFILE="minimal"; return 0; fi
 
-    cat <<'EOF'
-Выберите профиль пакетов:
-  1) Minimal — обязательные зависимости, композитор, Wayland, звук, Firefox
-  2) Full    — Minimal + Steam, Telegram, Vesktop, TeamSpeak, nvtop и другое
-EOF
     local default_choice="1" answer
     [[ "${STATE_PROFILE:-}" == "full" ]] && default_choice="2"
-    read -r -p "Профиль [$default_choice]: " answer || true
+    _section "Профиль пакетов"
+    _option 1 "$default_choice" Minimal "Wayland, звук, Firefox"
+    _option 2 "$default_choice" Full "Minimal + Steam, Telegram и другое"
+    read -r -p "$(_prompt "Профиль [$default_choice]:")" answer || true
     answer="${answer:-$default_choice}"
     case "$answer" in
         1|minimal) PROFILE="minimal" ;;
@@ -572,14 +654,13 @@ resolve_nvidia_driver() {
     elif (( ASSUME_YES )); then
         die "не удалось определить поколение NVIDIA; укажите DOTFILES_NVIDIA_DRIVER=open|580|470|390"
     else
-        cat <<'EOF'
-Не удалось однозначно определить поколение NVIDIA. Выберите драйвер:
-  1) nvidia-open-dkms  — Turing (RTX 20xx/GTX 16xx) и новее
-  2) nvidia-580xx-dkms — Maxwell / Pascal / Volta (AUR)
-  3) nvidia-470xx-dkms — Kepler (AUR)
-  4) nvidia-390xx-dkms — Fermi и старее (AUR)
-EOF
-        read -r -p "Драйвер [1]: " answer || true
+        _section "Драйвер NVIDIA"
+        info "Поколение GPU не определено"
+        _option 1 1 nvidia-open-dkms "Turing (RTX 20xx/GTX 16xx) и новее"
+        _option 2 1 nvidia-580xx-dkms "Maxwell / Pascal / Volta (AUR)"
+        _option 3 1 nvidia-470xx-dkms "Kepler (AUR)"
+        _option 4 1 nvidia-390xx-dkms "Fermi и старее (AUR)"
+        read -r -p "$(_prompt 'Драйвер [1]:')" answer || true
         case "${answer:-1}" in
             1|open) choice="open" ;; 2|580) choice="580" ;; 3|470) choice="470" ;; 4|390) choice="390" ;;
             *) die "неизвестный вариант драйвера NVIDIA" ;;
@@ -858,11 +939,11 @@ install_official() {
             info "Проверяю имена ${#pkgs[@]} официальных пакетов"
             validate_official_packages "${pkgs[@]}"
         fi
-        info "dry-run: официальные пакеты (${#pkgs[@]}):"
-        printf '  %s\n' "${pkgs[@]}"
+        _field "Официальные пакеты" "${#pkgs[@]}"
+        _package_list "${pkgs[@]}"
         return 0
     fi
-    if (( SKIP_PACKAGES )); then step_skip "установка официальных пакетов пропущена (--skip-packages)"; return 0; fi
+    (( SKIP_PACKAGES )) && return 0
     info "Проверяю имена ${#pkgs[@]} официальных пакетов"
     validate_official_packages "${pkgs[@]}"
     run_root_quiet "Установка официальных пакетов (${#pkgs[@]})" \
@@ -882,8 +963,8 @@ install_multilib() {
                 warn "multilib не включён: проверка 32-битных пакетов пропущена"
             fi
         fi
-        info "dry-run: 32-битные пакеты (${#pkgs[@]}):"
-        printf '  %s\n' "${pkgs[@]}"
+        _field "32-битные пакеты" "${#pkgs[@]}"
+        _package_list "${pkgs[@]}"
         return 0
     fi
     (( SKIP_PACKAGES )) && return 0
@@ -930,11 +1011,11 @@ install_aur() {
             check_aur_names "${pkgs[@]}" || rc=$?
             (( rc == 2 )) && warn "AUR RPC недоступен, проверка имён пропущена"
         fi
-        info "dry-run: AUR-пакеты (${#pkgs[@]}):"
-        printf '  %s\n' "${pkgs[@]}"
+        _field "AUR-пакеты" "${#pkgs[@]}"
+        _package_list "${pkgs[@]}"
         return 0
     fi
-    if (( SKIP_PACKAGES )); then step_skip "установка AUR-пакетов пропущена (--skip-packages)"; return 0; fi
+    (( SKIP_PACKAGES )) && return 0
 
     local rc=0
     info "Проверяю имена ${#pkgs[@]} AUR-пакетов"
@@ -1371,11 +1452,6 @@ configure_monitors() {
         ((${#modes[@]})) || continue
         mapfile -t resolutions < <(printf '%s\n' "${modes[@]}" | sed 's/@.*//' | awk 'NF && !seen[$0]++')
 
-        if (( ! ASSUME_YES )); then
-            log ""; info "Монитор: $name"
-            for i in "${!resolutions[@]}"; do printf '  %d) %s\n' "$((i + 1))" "${resolutions[$i]}"; done
-        fi
-
         default_res=""
         [[ -n "${current_by_name[$name]:-}" ]] && default_res="${current_by_name[$name]%%@*}"
         [[ -n "$default_res" ]] || default_res="${resolutions[0]}"
@@ -1387,8 +1463,10 @@ configure_monitors() {
         if (( ASSUME_YES )); then
             res="$default_res"
         else
+            _section "Монитор $name"
+            for i in "${!resolutions[@]}"; do _option "$((i + 1))" "$default_idx" "${resolutions[$i]}"; done
             while true; do
-                read -r -p "  Разрешение [$default_idx] (${default_res}, s — пропустить): " answer || true
+                read -r -p "$(_prompt "Разрешение [$default_idx], s — пропустить:")" answer || true
                 answer="${answer:-$default_idx}"
                 [[ "$answer" == "s" || "$answer" == "S" ]] && { res=""; break; }
                 if [[ "$answer" =~ ^[0-9]+$ ]]; then
@@ -1410,12 +1488,11 @@ configure_monitors() {
         if (( ASSUME_YES )) || ((${#refreshes[@]} == 0)); then
             refresh="$default_refresh"
         else
-            info "  Частоты:"
             for i in "${!refreshes[@]}"; do
-                printf '  %d) %s Гц\n' "$((i + 1))" "${refreshes[$i]}"
+                _option "$((i + 1))" 1 "${refreshes[$i]} Гц"
             done
             while true; do
-                read -r -p "  Частота [1] (${default_refresh} Гц): " answer || true
+                read -r -p "$(_prompt 'Частота [1]:')" answer || true
                 answer="${answer:-1}"
                 if [[ "$answer" =~ ^[0-9]+$ ]]; then
                     idx=$((10#$answer))
@@ -1571,7 +1648,7 @@ ensure_zsh_framework() {
 }
 
 configure_services() {
-    if (( SKIP_PACKAGES )); then step_skip "сервисы: пакеты не устанавливались (--skip-packages)"; return 0; fi
+    (( SKIP_PACKAGES )) && return 0
     if (( DRY_RUN )); then info "dry-run: включил бы NetworkManager, bluetooth, gdm, pipewire и zsh"; return 0; fi
 
     if pacman -Qq networkmanager >/dev/null 2>&1; then
@@ -1617,30 +1694,31 @@ print_plan() {
     mapfile -t multilib < <(build_multilib_list)
 
     _section "План установки"
-    log "  Конфигурация : $BRANCH — $(branch_status "$BRANCH")"
-    log "  Профиль      : $PROFILE"
-    log "  GPU          : ${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
-    [[ -n "$NVIDIA_DRIVER_PKG" ]] && log "  NVIDIA       : $NVIDIA_DRIVER_PKG"
-    if multilib_enabled; then log "  multilib     : включён"; else log "  multilib     : будет включён"; fi
-    log "  Пакеты       : официальные ${#official[@]}, AUR ${#aur[@]}, multilib ${#multilib[@]}"
+    _field "Окружение" "$(branch_status "$BRANCH")"
+    _field "Профиль" "$PROFILE"
+    _field "GPU" "${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
+    if [[ -n "$NVIDIA_DRIVER_PKG" ]]; then _field "NVIDIA" "$NVIDIA_DRIVER_PKG"; fi
+    if (( SKIP_PACKAGES )); then
+        _field "Пакеты" "установка пропущена (--skip-packages)"
+    else
+        if multilib_enabled; then _field "multilib" "включён"; else _field "multilib" "будет включён"; fi
+        _field "Пакеты" "репозитории ${#official[@]} ${UI_SEP} AUR ${#aur[@]} ${UI_SEP} 32-бит ${#multilib[@]}"
+    fi
     if graphical_session_available; then
         local -a displays=()
         mapfile -t displays < <(read_monitors 2>/dev/null | cut -f1 | sort -u)
-        if ((${#displays[@]})); then log "  Мониторы     : ${displays[*]}"; else log "  Мониторы     : будут настроены после входа в сессию"; fi
+        if ((${#displays[@]})); then _field "Мониторы" "${displays[*]}"; else _field "Мониторы" "будут настроены после входа в сессию"; fi
     else
-        log "  Мониторы     : отложены до графической сессии (--monitor-only)"
+        _field "Мониторы" "после входа в графическую сессию (--monitor-only)"
     fi
-    if [[ -d "$WALLPAPERS_DIR" ]]; then log "  Обои         : $WALLPAPERS_DIR (уже есть)"; else log "  Обои         : будут загружены из проверяемого источника"; fi
+    if [[ -d "$WALLPAPERS_DIR" ]]; then _field "Обои" "$WALLPAPERS_DIR (уже есть)"; else _field "Обои" "будут загружены из проверяемого источника"; fi
     if (( DRY_RUN )); then
-        log "  Лог          : не создаётся (dry-run)"
+        _field "Лог" "не создаётся (dry-run)"
     else
-        log "  Лог          : $LOG_FILE"
+        _field "Лог" "$LOG_FILE"
     fi
 
     if (( DRY_RUN )); then
-        log ""; info "Официальные пакеты:"; printf '  %s\n' "${official[@]}"
-        log ""; info "AUR-пакеты:"; printf '  %s\n' "${aur[@]}"
-        log ""; info "32-битные пакеты:"; printf '  %s\n' "${multilib[@]}"
         return 0
     fi
 
@@ -1652,12 +1730,12 @@ print_plan() {
         printf '32-битные пакеты (%d):\n' "${#multilib[@]}"
         printf '  %s\n' "${multilib[@]}"
     } >> "$LOG_FILE"
-    log "  Списки пакетов: в логе"
+    _field "Списки пакетов" "в логе"
 
     if (( ! ASSUME_YES )); then
         local answer
         log ""
-        read -r -p "Выполнить установку? [Y/n]: " answer || true
+        read -r -p "$(_prompt 'Выполнить установку? [Y/n]:')" answer || true
         case "${answer:-y}" in
             y|Y|yes|YES|"") ;;
             *) info "отменено"; exit 0 ;;
@@ -1666,35 +1744,30 @@ print_plan() {
 }
 
 print_summary() {
-    log ""
-    local elapsed stats
-    elapsed="$(_elapsed_since "$TOTAL_START")"
-    stats="выполнено: $DONE ${UI_SEP} пропущено: $SKIPPED ${UI_SEP} ошибок: $FAILED"
     if (( DRY_RUN )); then
-        log "${C_BOLD}dry-run завершён${C_RESET} ${C_DIM}— изменения не вносились${C_RESET}"
-        _rule
-        log "  Время        : $elapsed"
-        return 0
+        _section "DRY RUN завершён"
+        _field "Режим" "изменения не вносились"
+    elif (( FAILED > 0 )); then
+        _section "Завершено с ошибками"
+    else
+        _section "${C_GREEN}${UI_OK}${C_RESET} ${C_BOLD}Готово"
     fi
-    log "${C_BOLD}${C_GREEN}Готово${C_RESET} ${C_DIM}за $elapsed${C_RESET}"
-    _rule
-    log "  Конфигурация : $BRANCH — $(branch_status "$BRANCH")"
-    log "  Профиль      : $PROFILE"
-    log "  GPU          : ${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
-    log "  Лог          : $LOG_FILE"
+    local done_label="Выполнено"
+    if (( DRY_RUN )); then done_label="Запланировано"; fi
+    _field "Время" "$(_elapsed_since "$TOTAL_START")"
+    _field "$done_label" "${C_GREEN}$DONE${C_RESET} ${UI_SEP} Пропущено: ${C_YELLOW}$SKIPPED${C_RESET} ${UI_SEP} Ошибки: ${C_RED}$FAILED${C_RESET}"
+    _field "Окружение" "$(branch_status "$BRANCH") ${UI_SEP} $PROFILE"
+    _field "GPU" "${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
+    if (( ! DRY_RUN )); then _field "Лог" "$LOG_FILE"; fi
     if (( NETWORK_MANAGER_CONFLICT )); then
-        log "  Сеть         : NetworkManager включён, но найден iwd/systemd-networkd — проверьте конфликт"
+        _field "Сеть" "NetworkManager включён, но найден iwd/systemd-networkd — проверьте конфликт"
     fi
     if (( MONITORS_DEFERRED )); then
-        log "  Мониторы     : отложены; после входа в графическую сессию выполните:"
-        log "                 $REPO_DIR/setup.sh --monitor-only"
+        _field "Следующий шаг" "после входа в графическую сессию:"
+        info "$REPO_DIR/setup.sh --monitor-only"
     fi
-    [[ -d "$BACKUP_SESSION" ]] && log "  Бэкапы       : $BACKUP_SESSION"
-    if (( FAILED > 0 )); then
-        log "${C_RED}  Итог         : $stats${C_RESET}"
-    else
-        log "  Итог         : $stats"
-    fi
+    if [[ -d "$BACKUP_SESSION" ]]; then _field "Бэкапы" "$BACKUP_SESSION"; fi
+    _rule
 }
 
 run_monitor_only() {
@@ -1711,19 +1784,22 @@ run_monitor_only() {
     step "Подготовка окружения"
     deploy_branch
     prepare_env_configs
-    step_done "конфиги окружения готовы"
+    if (( DRY_RUN )); then step_done "подготовка конфигов запланирована"
+    else step_done "конфиги окружения готовы"; fi
 
     step "Настройка мониторов"
     if ! graphical_session_available; then
         die "нет графической сессии: запустите --monitor-only из Mango/Niri/Hyprland"
     fi
     configure_monitors || die "не удалось получить режимы мониторов"
-    step_done "мониторы настроены"
+    if (( DRY_RUN )); then step_done "настройка мониторов запланирована"
+    else step_done "мониторы настроены"; fi
 
     step "Сохранение состояния"
     MONITORS_DEFERRED=0
     save_state
-    step_done "состояние сохранено"
+    if (( DRY_RUN )); then step_done "сохранение состояния запланировано"
+    else step_done "состояние сохранено"; fi
 
     print_summary
 }
@@ -1733,6 +1809,7 @@ main() {
     TOTAL_START=$(_now)
     STEP=0; DONE=0; SKIPPED=0; FAILED=0; PROCESSED=0
     init_logging
+    _banner
     preflight
     load_state
 
@@ -1769,14 +1846,18 @@ main() {
     install_official
     install_multilib
     if (( ! SKIP_PACKAGES && ! DRY_RUN )); then refresh_bootloader; fi
-    if (( ! SKIP_PACKAGES )); then
+    if (( SKIP_PACKAGES )); then
+        step_skip "установка официальных пакетов пропущена (--skip-packages)"
+    else
         if (( DRY_RUN )); then step_done "официальные пакеты: установка запланирована"
         else step_done "официальные пакеты установлены"; fi
     fi
 
     step "AUR-пакеты"
     install_aur
-    if (( ! SKIP_PACKAGES )); then
+    if (( SKIP_PACKAGES )); then
+        step_skip "установка AUR-пакетов пропущена (--skip-packages)"
+    else
         if (( DRY_RUN )); then step_done "AUR-пакеты: установка запланирована"
         else step_done "AUR-пакеты установлены"; fi
     fi
@@ -1789,7 +1870,7 @@ main() {
     step "GPU и окружение"
     prepare_env_configs
     if (( SKIP_PACKAGES )); then
-        step_skip "GPU: настройка пакетов пропущена (--skip-packages)"
+        step_skip "системная настройка GPU пропущена (--skip-packages)"
     else
         configure_nvidia_system
         if (( DRY_RUN )); then step_done "GPU: настройка запланирована"
@@ -1808,7 +1889,9 @@ main() {
     step "Сервисы и финальная проверка"
     ensure_zsh_framework
     configure_services
-    if (( ! SKIP_PACKAGES )); then
+    if (( SKIP_PACKAGES )); then
+        step_skip "настройка сервисов пропущена (--skip-packages)"
+    else
         if (( DRY_RUN )); then step_done "сервисы: настройка запланирована"
         else step_done "сервисы настроены"; fi
     fi
@@ -1818,7 +1901,20 @@ main() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    _missing_functions=()
+    for _fn in install_official install_aur deploy_branch configure_monitors \
+               maybe_configure_monitors configure_services print_summary main; do
+        declare -F "$_fn" >/dev/null 2>&1 || _missing_functions+=("$_fn")
+    done
+    if ((${#_missing_functions[@]})); then
+        if [[ -z "${DOTFILES_SETUP_REEXEC:-}" && -f "$REPO_DIR/setup.sh" ]]; then
+            export DOTFILES_SETUP_REEXEC=1
+            sleep 0.2
+            exec bash "$REPO_DIR/setup.sh" "$@"
+        fi
+        printf 'setup.sh: файл прочитан не полностью (%s). Запустите установщик ещё раз.\n' \
+            "${_missing_functions[*]}" >&2
+        exit 1
+    fi
     main "$@"
 fi
-
-
