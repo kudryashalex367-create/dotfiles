@@ -1313,7 +1313,11 @@ configure_services() {
         run_root systemctl enable gdm.service || warn "не удалось включить gdm"
     fi
     if [[ " ${GPU_PROFILES[*]} " == *" qemu "* ]] && pacman -Qq qemu-guest-agent >/dev/null 2>&1; then
-        run_root systemctl enable --now qemu-guest-agent.service || warn "не удалось включить qemu-guest-agent"
+        if [[ -e /dev/virtio-ports/org.qemu.guest_agent.0 ]]; then
+            run_root systemctl enable --now qemu-guest-agent.service || warn "не удалось включить qemu-guest-agent"
+        else
+            info "qemu-guest-agent пропущен: нет virtio-порта"
+        fi
     fi
 
     if [[ -n "${XDG_RUNTIME_DIR:-}" ]] && systemctl --user show-environment >/dev/null 2>&1; then
