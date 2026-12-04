@@ -51,9 +51,16 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
 esac
 if (( UI_UTF8 )); then
     UI_OK="✓"; UI_SKIP="↷"; UI_FAIL="✗"; UI_ARROW="→"; UI_SEP="·"
+    UI_BAR_FILLED="█"; UI_BAR_EMPTY="░"; UI_RULE_CHAR="─"
 else
     UI_OK="OK"; UI_SKIP="--"; UI_FAIL="!!"; UI_ARROW="->"; UI_SEP="|"
+    UI_BAR_FILLED="#"; UI_BAR_EMPTY="-"; UI_RULE_CHAR="-"
 fi
+_rule_width=$((UI_COLS - 4))
+(( _rule_width > 46 )) && _rule_width=46
+(( _rule_width < 20 )) && _rule_width=20
+UI_RULE=""
+for ((_i = 0; _i < _rule_width; _i++)); do UI_RULE+="$UI_RULE_CHAR"; done
 
 if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
     C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
@@ -130,11 +137,20 @@ _elapsed_since() {
     _format_duration "$(( $(_now) - start ))"
 }
 
+_rule() { log "${C_DIM}  ${UI_RULE}${C_RESET}"; }
+_section() {
+    log ""
+    log "${C_BOLD}${C_CYAN}$*${C_RESET}"
+    _rule
+}
+
 _spinner() {
     local pid="$1" label="$2" frames='|/-\' i=0 start
     start=$(_now)
     while kill -0 "$pid" 2>/dev/null; do
-        printf '\r\033[K  %s %s %s' "${frames:i%4:1}" "$label" "$(_format_duration "$(( $(_now) - start ))")" >&2
+        printf '\r\033[K  %s%s%s %s %s%s%s' \
+            "$C_CYAN" "${frames:i%4:1}" "$C_RESET" "$label" \
+            "$C_DIM" "$(_format_duration "$(( $(_now) - start ))")" "$C_RESET" >&2
         i=$((i + 1))
         sleep 0.2
     done
@@ -145,7 +161,7 @@ step() {
     STEP=$((STEP + 1))
     CURRENT_STEP="$*"
     STEP_START=$(_now)
-    local pct=0 filled empty bar bar_width=20
+    local pct=0 filled empty filled_bar empty_bar bar_width=20
     (( TOTAL_STEPS > 0 )) && pct=$((PROCESSED * 100 / TOTAL_STEPS))
     (( pct > 100 )) && pct=100
     if (( UI_COLS >= 100 )); then
@@ -154,10 +170,13 @@ step() {
         bar_width=12
     fi
     filled=$((pct * bar_width / 100)); empty=$((bar_width - filled))
-    bar="$(printf '%*s' "$filled" '' | tr ' ' '#')$(printf '%*s' "$empty" '')"
+    printf -v filled_bar '%*s' "$filled" ''
+    printf -v empty_bar '%*s' "$empty" ''
+    filled_bar=${filled_bar// /$UI_BAR_FILLED}
+    empty_bar=${empty_bar// /$UI_BAR_EMPTY}
     log ""
     log "${C_BOLD}${C_CYAN}[$STEP/$TOTAL_STEPS]${C_RESET} ${C_BOLD}$*${C_RESET}"
-    log "${C_DIM}  [$bar] ${pct}% ${UI_SEP} прошло $(_elapsed_since "$TOTAL_START")${C_RESET}"
+    log "  ${C_CYAN}${filled_bar}${C_DIM}${empty_bar}${C_RESET} ${C_CYAN}${pct}%${C_RESET} ${C_DIM}${UI_SEP} $(_elapsed_since "$TOTAL_START")${C_RESET}"
 }
 step_done() {
     DONE=$((DONE + 1)); PROCESSED=$((PROCESSED + 1))
@@ -1536,8 +1555,7 @@ print_plan() {
     mapfile -t aur < <(build_aur_list)
     mapfile -t multilib < <(build_multilib_list)
 
-    log ""
-    log "${C_BOLD}План установки${C_RESET}"
+    _section "План установки"
     log "  Конфигурация : $BRANCH — $(branch_status "$BRANCH")"
     log "  Профиль      : $PROFILE"
     log "  GPU          : ${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
@@ -1552,7 +1570,11 @@ print_plan() {
         log "  Мониторы     : отложены до графической сессии (--monitor-only)"
     fi
     if [[ -d "$WALLPAPERS_DIR" ]]; then log "  Обои         : $WALLPAPERS_DIR (уже есть)"; else log "  Обои         : будут загружены из проверяемого источника"; fi
-    log "  Лог          : $LOG_FILE"
+    if (( DRY_RUN )); then
+        log "  Лог          : не создаётся (dry-run)"
+    else
+        log "  Лог          : $LOG_FILE"
+    fi
 
     if (( DRY_RUN )); then
         log ""; info "Официальные пакеты:"; printf '  %s\n' "${official[@]}"
@@ -1588,11 +1610,13 @@ print_summary() {
     elapsed="$(_elapsed_since "$TOTAL_START")"
     stats="выполнено: $DONE ${UI_SEP} пропущено: $SKIPPED ${UI_SEP} ошибок: $FAILED"
     if (( DRY_RUN )); then
-        log "${C_BOLD}dry-run завершён: изменения не вносились.${C_RESET}"
+        log "${C_BOLD}dry-run завершён${C_RESET} ${C_DIM}— изменения не вносились${C_RESET}"
+        _rule
         log "  Время        : $elapsed"
         return 0
     fi
     log "${C_BOLD}${C_GREEN}Готово${C_RESET} ${C_DIM}за $elapsed${C_RESET}"
+    _rule
     log "  Конфигурация : $BRANCH — $(branch_status "$BRANCH")"
     log "  Профиль      : $PROFILE"
     log "  GPU          : ${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
@@ -1617,6 +1641,7 @@ run_monitor_only() {
     detect_gpu
     ensure_worktree
 
+    _section "Настройка мониторов"
     TOTAL_STEPS=3
     step "Подготовка окружения"
     deploy_branch
