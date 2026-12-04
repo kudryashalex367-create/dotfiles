@@ -37,7 +37,9 @@ ENV_DIR=""
 DEPLOYED_ENV_DIR=""
 DEPLOYED_PACKAGES=""
 MONITORS_DEFERRED=0
+NETWORK_MANAGER_CONFLICT=0
 AUR_HELPER=""
+SUDO_KEEPALIVE_PID=""
 
 UI_TTY=0
 UI_COLS="${COLUMNS:-80}"
@@ -232,6 +234,14 @@ run_root() {
     run sudo "$@"
 }
 
+sudo_keepalive() {
+    (( DRY_RUN || MONITOR_ONLY || SKIP_PACKAGES )) && return 0
+    command -v sudo >/dev/null 2>&1 || return 0
+    ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null || exit 0; sleep 50; done ) &
+    SUDO_KEEPALIVE_PID=$!
+    trap 'kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true' EXIT
+}
+
 run_quiet() {
     local label="$1"; shift
     if (( VERBOSE || DRY_RUN )); then
@@ -320,6 +330,7 @@ parse_args() {
 }
 
 init_logging() {
+    BACKUP_SESSION="$BACKUP_ROOT/setup-$(date +%F_%H%M%S)"
     if (( DRY_RUN )); then
         LOG_FILE="/dev/null"
         return
@@ -327,7 +338,6 @@ init_logging() {
     mkdir -p "$STATE_DIR/logs"
     LOG_FILE="$STATE_DIR/logs/setup-$(date +%F_%H%M%S).log"
     printf 'setup.sh: %s\n' "$(date '+%F %T %Z')" > "$LOG_FILE"
-    BACKUP_SESSION="$BACKUP_ROOT/setup-$(date +%F_%H%M%S)"
 }
 
 preflight() {
@@ -350,6 +360,7 @@ preflight() {
 
     if (( ! DRY_RUN && ! MONITOR_ONLY && ! SKIP_PACKAGES )); then
         sudo -v || die "не удалось получить sudo"
+        sudo_keepalive
     fi
 }
 
@@ -659,6 +670,7 @@ ripgrep
 fd
 eza
 bat
+less
 btop
 wget
 curl
@@ -808,7 +820,20 @@ validate_official_packages() {
             missing+=("$p")
         fi
     done
-    ((${#missing[@]} == 0)) || die "не найдены официальные пакеты: ${missing[*]}"
+    if ((${#missing[@]} > 0)); then
+        local hint=""
+        (( DRY_RUN )) && hint=" (проверка по локальной базе pacman; при устаревшей базе возможны ложные срабатывания)"
+        die "не найдены официальные пакеты: ${missing[*]}${hint}"
+    fi
+}
+
+systemd_boot_has_linux_zen() {
+    local entry
+    for entry in /boot/loader/entries/*.conf; do
+        [[ -f "$entry" ]] || continue
+        grep -q 'linux-zen' "$entry" && return 0
+    done
+    return 1
 }
 
 refresh_bootloader() {
@@ -819,6 +844,8 @@ refresh_bootloader() {
     if command -v bootctl >/dev/null 2>&1 && [[ -d /boot/loader ]]; then
         run_root_quiet "Обновление systemd-boot" bootctl update \
             || warn "bootctl update завершился с ошибкой"
+        systemd_boot_has_linux_zen \
+            || warn "systemd-boot: записи для linux-zen нет; создайте её вручную в /boot/loader/entries"
     fi
 }
 
@@ -827,6 +854,10 @@ install_official() {
     mapfile -t pkgs < <(build_official_list)
     ((${#pkgs[@]})) || return 0
     if (( DRY_RUN )); then
+        if (( ! SKIP_PACKAGES )); then
+            info "Проверяю имена ${#pkgs[@]} официальных пакетов"
+            validate_official_packages "${pkgs[@]}"
+        fi
         info "dry-run: официальные пакеты (${#pkgs[@]}):"
         printf '  %s\n' "${pkgs[@]}"
         return 0
@@ -843,6 +874,14 @@ install_multilib() {
     mapfile -t pkgs < <(build_multilib_list)
     ((${#pkgs[@]})) || return 0
     if (( DRY_RUN )); then
+        if (( ! SKIP_PACKAGES )); then
+            if multilib_enabled; then
+                info "Проверяю имена ${#pkgs[@]} 32-битных пакетов"
+                validate_official_packages "${pkgs[@]}"
+            else
+                warn "multilib не включён: проверка 32-битных пакетов пропущена"
+            fi
+        fi
         info "dry-run: 32-битные пакеты (${#pkgs[@]}):"
         printf '  %s\n' "${pkgs[@]}"
         return 0
@@ -874,7 +913,7 @@ check_aur_names() {
     local -a pkgs=("$@") missing=()
     local p out
     for p in "${pkgs[@]}"; do
-        out="$(curl -fsS --max-time 15 "https://aur.archlinux.org/rpc/v5/info?arg[]=$p" 2>/dev/null)" || return 2
+        out="$(curl -g -fsS --max-time 15 "https://aur.archlinux.org/rpc/v5/info?arg[]=$p" 2>/dev/null)" || return 2
         printf '%s' "$out" | jq -e '.resultcount > 0' >/dev/null 2>&1 || missing+=("$p")
     done
     ((${#missing[@]} == 0)) || die "не найдены AUR-пакеты: ${missing[*]}"
@@ -885,6 +924,12 @@ install_aur() {
     mapfile -t pkgs < <(build_aur_list)
     ((${#pkgs[@]})) || return 0
     if (( DRY_RUN )); then
+        if (( ! SKIP_PACKAGES )); then
+            local rc=0
+            info "Проверяю имена ${#pkgs[@]} AUR-пакетов"
+            check_aur_names "${pkgs[@]}" || rc=$?
+            (( rc == 2 )) && warn "AUR RPC недоступен, проверка имён пропущена"
+        fi
         info "dry-run: AUR-пакеты (${#pkgs[@]}):"
         printf '  %s\n' "${pkgs[@]}"
         return 0
@@ -934,7 +979,7 @@ ensure_worktree() {
 cleanup_env() {
     local old_dir="$1" old_pkgs="$2"
     [[ -n "$old_dir" ]] || return 0
-    if [[ -x "$old_dir/install.sh" && -n "$old_pkgs" ]]; then
+    if [[ -x "$old_dir/install.sh" && -n "$old_pkgs" && "$old_pkgs" != "(niri tree)" ]]; then
         # shellcheck disable=SC2086
         run "$old_dir/install.sh" --unstow --dir "$old_dir" --target "$HOME" $old_pkgs || true
     fi
@@ -1015,12 +1060,11 @@ deploy_branch() {
     DEPLOYED_ENV_DIR="$ENV_DIR"; DEPLOYED_PACKAGES="${pkgs[*]}"
 }
 
-ensure_line() {
+require_line() {
     local file="$1" line="$2"
-    [[ -f "$file" ]] || return 0
-    grep -Fxq "$line" "$file" && return 0
-    if (( DRY_RUN )); then info "dry-run: добавил бы '$line' в $file"; return 0; fi
-    printf '%s\n' "$line" >> "$file"
+    [[ -f "$file" ]] || die "не найден $file"
+    grep -Fxq "$line" "$file" \
+        || die "в $file нет строки '$line'; обновите репозиторий"
 }
 
 write_managed_file() {
@@ -1087,6 +1131,13 @@ fix_legacy_paths() {
     done
 }
 
+check_repo_configs() {
+    [[ "$BRANCH" == "main" ]] || return 0
+    local cfg="$ENV_DIR/mango/.config/mango/config.conf"
+    require_line "$cfg" "source_optional=~/.config/mango/gpu.conf"
+    require_line "$cfg" "source_optional=~/.config/mango/monitors.conf"
+}
+
 prepare_env_configs() {
     fix_legacy_paths
     local pair var val
@@ -1095,8 +1146,8 @@ prepare_env_configs() {
 
     if [[ "$BRANCH" == "main" ]]; then
         local cfg="$ENV_DIR/mango/.config/mango/config.conf"
-        ensure_line "$cfg" "source_optional=~/.config/mango/gpu.conf"
-        ensure_line "$cfg" "source_optional=~/.config/mango/monitors.conf"
+        require_line "$cfg" "source_optional=~/.config/mango/gpu.conf"
+        require_line "$cfg" "source_optional=~/.config/mango/monitors.conf"
         local body="# Сгенерировано setup.sh. Правьте не этот файл, а профиль GPU."
         for pair in "${pairs[@]}"; do
             IFS=$'\t' read -r var val <<< "$pair"
@@ -1420,8 +1471,13 @@ maybe_configure_monitors() {
         info "после входа в сессию выполните: $REPO_DIR/setup.sh --monitor-only"
         return 0
     fi
-    if configure_monitors; then MONITORS_DEFERRED=0; step_done "мониторы настроены"
-    else MONITORS_DEFERRED=1; step_skip "мониторы: не удалось получить режимы, настройка отложена"; fi
+    if configure_monitors; then
+        MONITORS_DEFERRED=0
+        if (( DRY_RUN )); then step_done "мониторы: настройка запланирована"; else step_done "мониторы настроены"; fi
+    else
+        MONITORS_DEFERRED=1
+        step_skip "мониторы: не удалось получить режимы, настройка отложена"
+    fi
 }
 
 verify_sha256() {
@@ -1519,7 +1575,12 @@ configure_services() {
     if (( DRY_RUN )); then info "dry-run: включил бы NetworkManager, bluetooth, gdm, pipewire и zsh"; return 0; fi
 
     if pacman -Qq networkmanager >/dev/null 2>&1; then
-        run_root systemctl enable --now NetworkManager.service || warn "не удалось включить NetworkManager"
+        if systemctl is-enabled --quiet iwd.service >/dev/null 2>&1 \
+           || systemctl is-enabled --quiet systemd-networkd.service >/dev/null 2>&1; then
+            NETWORK_MANAGER_CONFLICT=1
+            warn "включён другой сетевой менеджер (iwd/systemd-networkd); проверьте конфликт с NetworkManager"
+        fi
+        run_root systemctl enable NetworkManager.service || warn "не удалось включить NetworkManager"
     fi
     if pacman -Qq bluez >/dev/null 2>&1; then
         run_root systemctl enable --now bluetooth.service || warn "не удалось включить bluetooth"
@@ -1621,6 +1682,9 @@ print_summary() {
     log "  Профиль      : $PROFILE"
     log "  GPU          : ${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
     log "  Лог          : $LOG_FILE"
+    if (( NETWORK_MANAGER_CONFLICT )); then
+        log "  Сеть         : NetworkManager включён, но найден iwd/systemd-networkd — проверьте конфликт"
+    fi
     if (( MONITORS_DEFERRED )); then
         log "  Мониторы     : отложены; после входа в графическую сессию выполните:"
         log "                 $REPO_DIR/setup.sh --monitor-only"
@@ -1640,6 +1704,7 @@ run_monitor_only() {
     [[ -n "$PROFILE" ]] || PROFILE="${STATE_PROFILE:-minimal}"
     detect_gpu
     ensure_worktree
+    check_repo_configs
 
     _section "Настройка мониторов"
     TOTAL_STEPS=3
@@ -1681,6 +1746,7 @@ main() {
     detect_gpu
     resolve_nvidia_driver
     ensure_worktree
+    check_repo_configs
 
     print_plan
 
@@ -1695,22 +1761,30 @@ main() {
         enable_multilib
         run_root_quiet "Обновление системы и multilib" pacman -Syu --noconfirm \
             || die "pacman -Syu завершился с ошибкой"
-        step_done "система обновлена, multilib включён"
+        if (( DRY_RUN )); then step_done "система: обновление и multilib запланированы"
+        else step_done "система обновлена, multilib включён"; fi
     fi
 
     step "Официальные пакеты"
     install_official
     install_multilib
     if (( ! SKIP_PACKAGES && ! DRY_RUN )); then refresh_bootloader; fi
-    (( SKIP_PACKAGES )) || step_done "официальные пакеты установлены"
+    if (( ! SKIP_PACKAGES )); then
+        if (( DRY_RUN )); then step_done "официальные пакеты: установка запланирована"
+        else step_done "официальные пакеты установлены"; fi
+    fi
 
     step "AUR-пакеты"
     install_aur
-    (( SKIP_PACKAGES )) || step_done "AUR-пакеты установлены"
+    if (( ! SKIP_PACKAGES )); then
+        if (( DRY_RUN )); then step_done "AUR-пакеты: установка запланирована"
+        else step_done "AUR-пакеты установлены"; fi
+    fi
 
     step "Развёртывание dotfiles"
     deploy_branch
-    step_done "конфиги развёрнуты в $HOME"
+    if (( DRY_RUN )); then step_done "развёртывание конфигов запланировано"
+    else step_done "конфиги развёрнуты в $HOME"; fi
 
     step "GPU и окружение"
     prepare_env_configs
@@ -1718,13 +1792,15 @@ main() {
         step_skip "GPU: настройка пакетов пропущена (--skip-packages)"
     else
         configure_nvidia_system
-        step_done "GPU-настройки записаны"
+        if (( DRY_RUN )); then step_done "GPU: настройка запланирована"
+        else step_done "GPU-настройки записаны"; fi
     fi
 
     step "Обои и matugen"
     ensure_wallpapers
     init_matugen
-    step_done "обои и палитра подготовлены"
+    if (( DRY_RUN )); then step_done "обои и палитра: шаг запланирован"
+    else step_done "обои и палитра подготовлены"; fi
 
     step "Мониторы"
     maybe_configure_monitors
@@ -1732,7 +1808,10 @@ main() {
     step "Сервисы и финальная проверка"
     ensure_zsh_framework
     configure_services
-    (( SKIP_PACKAGES )) || step_done "сервисы настроены"
+    if (( ! SKIP_PACKAGES )); then
+        if (( DRY_RUN )); then step_done "сервисы: настройка запланирована"
+        else step_done "сервисы настроены"; fi
+    fi
 
     save_state
     print_summary
