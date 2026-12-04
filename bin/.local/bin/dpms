@@ -8,8 +8,10 @@ case "$cmd" in
     on|off)
         if command -v hyprctl >/dev/null 2>&1 && hyprctl activeworkspace >/dev/null 2>&1; then
             hyprctl dispatch dpms "$cmd"
+        elif command -v wlopm >/dev/null 2>&1; then
+            # Mango / Niri: wlopm работает через wlroots output-management.
+            wlopm --"$cmd" '*' 2>/dev/null || true
         else
-            # В Mango встроенного способа DPMS нет через mmsg, wlr-randr не установлен
             exit 0
         fi
         ;;

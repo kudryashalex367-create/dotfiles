@@ -18,6 +18,24 @@ notify_once() {
 WALL_DIR="$HOME/wallpapers"
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
 
+# Максимальная частота подключённых мониторов — чтобы анимация не шла
+# быстрее, чем умеет самый быстрый экран, и не тормозила на 60 Гц.
+detect_max_hz() {
+    local hz=""
+    if command -v hyprctl >/dev/null 2>&1 && hyprctl monitors -j >/dev/null 2>&1; then
+        hz=$(hyprctl monitors -j 2>/dev/null | jq -r '[.[].refreshRate // 0] | max // 0' 2>/dev/null)
+    elif command -v niri >/dev/null 2>&1 && niri msg -j outputs >/dev/null 2>&1; then
+        hz=$(niri msg -j outputs 2>/dev/null | jq -r '[.[] | .modes[]? | (.refresh_rate // 0) / (if .refresh_rate > 1000 then 1000 else 1 end)] | max // 0' 2>/dev/null)
+    elif command -v wlr-randr >/dev/null 2>&1; then
+        hz=$(wlr-randr --json 2>/dev/null | jq -r '[.[] | .modes[]? | .refresh // 0] | max // 0' 2>/dev/null)
+    fi
+    hz=${hz%.*}
+    [[ $hz =~ ^[0-9]+$ ]] || hz=60
+    (( hz < 30 || hz > 360 )) && hz=60
+    printf '%s\n' "$hz"
+}
+WALL_FPS=$(detect_max_hz)
+
 # Проверяем, существует ли папка
 if [ ! -d "$WALL_DIR" ]; then
     notify_once "(>_<) Ошибка" "Папка $WALL_DIR не найдена!" low 5000
@@ -42,9 +60,9 @@ if ! pgrep -x "awww-daemon" > /dev/null; then
     done
 fi
 
-# 1. Загружаем обои через awww: 144 Гц и 0.8 с — плавно, но без лагов
+# 1. Загружаем обои через awww: частота по самому быстрому монитору, 0.8 с
 awww img "$RANDOM_WALL" --transition-type wipe --transition-step 90 \
-    --transition-fps 144 --transition-duration 0.8
+    --transition-fps "$WALL_FPS" --transition-duration 0.8
 mkdir -p "$STATE_DIR"
 printf '%s\n' "$RANDOM_WALL" > "$STATE_DIR/last_awww" 2>/dev/null || true
 

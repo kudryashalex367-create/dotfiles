@@ -53,7 +53,7 @@ declare -a CASES=(
     "allow|sed -n '1,20p' file"
     "deny|python3 -c \"import os; os.system('sudo reboot')\""
     "deny|python3 -c \"import base64; exec(base64.b64decode('x'))\""
-    "deny|python3 -c \"open('/home/zev1ce/.ssh/id_rsa')\""
+    "deny|python3 -c \"open('$HOME/.ssh/id_rsa')\""
     "deny|echo c3Vkbw== | base64 -d | bash"
     "deny|bash -c \"sudo reboot\""
     "deny|sh -c \"cat ~/.zshrc_secrets\""
@@ -67,11 +67,11 @@ declare -a TOOL_CASES=(
     "allow|call_mcp_tool|{\"ServerName\": \"git\", \"ToolName\": \"git_status\"}"
     "ask|call_mcp_tool|{\"ServerName\": \"fetch\", \"ToolName\": \"fetch\"}"
     "allow|call_mcp_tool|{\"ServerName\": \"horizon\", \"ToolName\": \"instance_list\"}"
-    "deny|read_file|{\"Path\": \"/home/zev1ce/.ssh/id_rsa\"}"
-    "deny|read_file|{\"Path\": \"/home/zev1ce/.zshrc_secrets\"}"
-    "allow|read_file|{\"Path\": \"/home/zev1ce/dotfiles/AGENTS.md\"}"
-    "deny|write_file|{\"Path\": \"/home/zev1ce/.bashrc\"}"
-    "allow|write_file|{\"Path\": \"/home/zev1ce/dotfiles/README.md\"}"
+    "deny|read_file|{\"Path\": \"$HOME/.ssh/id_rsa\"}"
+    "deny|read_file|{\"Path\": \"$HOME/.zshrc_secrets\"}"
+    "allow|read_file|{\"Path\": \"$HOME/dotfiles/AGENTS.md\"}"
+    "deny|write_file|{\"Path\": \"$HOME/.bashrc\"}"
+    "allow|write_file|{\"Path\": \"$HOME/dotfiles/README.md\"}"
 )
 
 passed=0

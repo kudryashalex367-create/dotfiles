@@ -20,7 +20,7 @@ img="$1"
 [[ -f "$img" ]] || { echo "нет файла: $img" >&2; exit 1; }
 
 if ! command -v matugen >/dev/null 2>&1; then
-    echo "matugen не установлен — yay -S matugen-bin" >&2
+    echo "matugen не установлен — sudo pacman -S matugen" >&2
     exit 1
 fi
 
@@ -35,6 +35,8 @@ if command -v flock >/dev/null 2>&1; then
 fi
 
 printf '%s\n' "$img" > "$state_dir/last"
+# Стабильная ссылка для hyprlock и других клиентов без привязки к имени файла.
+ln -sfn "$img" "$state_dir/current" 2>/dev/null || true
 
 # 1. Обои (пропускаем, если вызвано с --colors-only)
 if (( colors_only == 0 )); then

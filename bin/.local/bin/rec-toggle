@@ -103,29 +103,55 @@ start_record() {
         args+=(-g "$geom")
     fi
 
-    if [[ -r /dev/dri/renderD128 ]]; then
-        args+=(-c h264_vaapi -d /dev/dri/renderD128 -p qp=23)
-    else
-        args+=(-c libx264 -p preset=veryfast -p crf=23)
-    fi
-
     mkdir -p "$DIR"
     local out="$DIR/rec_$(date +%F_%H-%M-%S).mp4"
 
-    wf-recorder "${args[@]}" -f "$out" >/dev/null 2>&1 &
-    local pid=$!
-    sleep 0.2
+    # Выбираем реально доступный кодировщик: VA-API (AMD/Intel, а также
+    # NVIDIA через libva-nvidia-driver) → NVENC → программный x264.
+    local render=""
+    local r
+    for r in /dev/dri/renderD*; do
+        [[ -r "$r" ]] && { render="$r"; break; }
+    done
 
-    if ! kill -0 "$pid" 2>/dev/null; then
-        rm -f "$PIDFILE" "$OUTFILE" "$out"
-        cleanup_audio
-        notify -u critical "(>_<) Ошибка записи" "Не удалось запустить wf-recorder"
-        exit 1
+    local -a base=( "${args[@]}" )
+    local -a codecs=()
+    [[ -n "$render" ]] && codecs+=(vaapi)
+    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+        codecs+=(nvenc)
     fi
+    codecs+=(x264)
 
-    echo "$pid" > "$PIDFILE"
-    echo "$out" > "$OUTFILE"
-    notify "(o_o) Запись экрана..." "Super+Alt+R — остановить и сохранить"
+    local codec pid
+    for codec in "${codecs[@]}"; do
+        local -a cargs=( "${base[@]}" )
+        case "$codec" in
+            vaapi) cargs+=(-c h264_vaapi -d "$render" -p qp=23) ;;
+            nvenc) cargs+=(-c h264_nvenc -p preset=p5 -p cq=23) ;;
+            *)     cargs+=(-c libx264 -p preset=veryfast -p crf=23) ;;
+        esac
+
+        wf-recorder "${cargs[@]}" -f "$out" >/dev/null 2>&1 &
+        pid=$!
+        sleep 0.25
+
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "$pid" > "$PIDFILE"
+            echo "$out" > "$OUTFILE"
+            notify "(o_o) Запись экрана..." "Super+Alt+R — остановить и сохранить"
+            return 0
+        fi
+
+        # Кодировщик не поднялся — корректно гасим и пробуем следующий.
+        kill -INT "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        rm -f "$out"
+    done
+
+    rm -f "$PIDFILE" "$OUTFILE"
+    cleanup_audio
+    notify -u critical "(>_<) Ошибка записи" "Не удалось запустить wf-recorder"
+    exit 1
 }
 
 if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then

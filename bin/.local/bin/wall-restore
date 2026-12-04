@@ -18,6 +18,9 @@ fi
 img="$(<"$state_file")"
 [[ -f "$img" ]] || exit 0
 
+mkdir -p "$state_dir"
+ln -sfn "$img" "$state_dir/current" 2>/dev/null || true
+
 # 2. Если awww доступен, проверяем нужно ли обновить обои в awww
 last_awww=""
 [[ -r "$last_awww_file" ]] && last_awww="$(<"$last_awww_file")"

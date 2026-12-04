@@ -13,9 +13,9 @@
 
 Основная ветка (`main`) репозитория дотфайлов для Arch Linux: сессия **Mango (mangowm)** — быстрый и плавный тайлинговый Wayland-композитор с анимациями, скруглениями, тенями, блюром и кастомной логикой групп. Цвета генерируются из обоев через **matugen 4.x** (Material You), fallback — палитра **Obsidian Violet & Soft Lavender**.
 
-> (o_o) **Другие ветки:** сессия **Hyprland** (полный модульный Lua-конфиг) вынесена в ветку [`hyprland`](https://github.com/kudryashalex367-create/dotfiles/tree/hyprland), а сессия **Niri** — в ветку [`niri`](https://github.com/kudryashalex367-create/dotfiles/tree/niri).
+> (o_o) **Конфигурации:** `main` — **MangoWC** (Current / Recommended), [`niri`](https://github.com/kudryashalex367-create/dotfiles/tree/niri) — **Niri** (Legacy), [`hyprland`](https://github.com/kudryashalex367-create/dotfiles/tree/hyprland) — **Hyprland** (Legacy). Статус Legacy относится к состоянию конфигураций в этом репозитории, а не к самим проектам.
 
-Разворачивание — через **GNU Stow**: каждый каталог верхнего уровня является отдельным пакетом и линкуется в `$HOME`. Агентские правила лежат в [`AGENTS.md`](./AGENTS.md).
+Разворачивание — через единый установщик `setup.sh` и **GNU Stow**: каждый каталог верхнего уровня является отдельным пакетом и линкуется в `$HOME`. Агентские правила лежат в [`AGENTS.md`](./AGENTS.md).
 
 ---
 
@@ -28,7 +28,7 @@
 - [Горячие клавиши](#hotkeys)
 - [Скрипты и автоматизация](#scripts)
 - [Шелл, алиасы и медиа-пайплайн](#shell)
-- [Быстрая установка](#install)
+- [Установка](#install)
 - [AI-агент](#ai)
 
 ---
@@ -208,41 +208,40 @@
 ---
 
 <a id="install"></a>
-## (•̀ᴗ•́)و Быстрая установка
+## (•̀ᴗ•́)و Установка
 
-### 1. Подготовка системы
-Перед установкой пакетов убедитесь, что в `/etc/pacman.conf` включён репозиторий `[multilib]` (необходим для Steam и 32-битных библиотек):
+Сначала установите минимальный Arch Linux через официальный [archinstall](https://wiki.archlinux.org/title/Archinstall), затем клонируйте репозиторий и запустите единый установщик:
 
 ```bash
-# Раскомментируйте секцию [multilib] в /etc/pacman.conf:
-# [multilib]
-# Include = /etc/pacman.d/mirrorlist
-sudo pacman -Syu
-```
-
-### 2. Установка пакетов
-```bash
-# Пакеты из официальных репозиториев
-sudo pacman -S --needed - < ~/.config/pkglist_repo.txt
-
-# Пакеты из AUR (через yay)
-yay -S --needed - < ~/.config/pkglist_aur.txt
-```
-
-### 3. Линковка конфигов через GNU Stow
-```bash
+git clone https://github.com/kudryashalex367-create/dotfiles.git ~/dotfiles
 cd ~/dotfiles
-./install.sh bin mango hypr kitty fuzzel mako matugen starship zsh systemd ai pkglists pipewire
+./setup.sh
 ```
 
-### 4. Права, шрифты и сервисы
+Установщик сам проверит систему, включит `[multilib]`, выполнит полное обновление, установит официальные и AUR-пакеты, определит GPU, развернёт конфиги через GNU Stow и подготовит обои с палитрой matugen. Перед изменениями он показывает план и спрашивает подтверждение; ветку, профиль и мониторы можно выбрать заранее флагами.
+
+### Конфигурации
+
+- **MangoWC** (`main`) — актуальная рекомендуемая конфигурация.
+- **Niri** (`niri`) — legacy-конфигурация репозитория.
+- **Hyprland** (`hyprland`) — legacy-конфигурация репозитория.
+
+### Профили пакетов
+
+- **Minimal** — обязательные системные зависимости, драйверы и графические библиотеки, выбранный композитор, Wayland и порталы, PipeWire, терминал, файловый менеджер, лаунчер, шрифты, Firefox и необходимые сервисы.
+- **Full** — всё из Minimal плюс дополнительные приложения из репозитория: Steam, Telegram, Vesktop, TeamSpeak, nvtop, VLC и другие.
+
+### GPU и мониторы
+
+Установщик автоматически определяет AMD, Intel и NVIDIA, включая гибридные конфигурации, и подбирает драйверы, Vulkan, VA-API и 32-битные библиотеки. При необходимости профиль можно указать вручную через `--gpu`.
+
+Разрешение и частоту обновления установщик спрашивает для каждого подключённого монитора. Если запуск идёт из TTY и режимы получить нельзя, настройка откладывается до первого графического входа:
+
 ```bash
-# Активация автообъединения аудиоустройств (по желанию)
-systemctl --user daemon-reload && systemctl --user enable --now audio-combine.service
-
-# Перезапуск оболочки
-exec zsh
+./setup.sh --monitor-only
 ```
+
+Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--profile minimal|full`, `--branch main|niri|hyprland`.
 
 ---
 
@@ -258,3 +257,9 @@ exec zsh
 Он — ангел без крыльев, тихий слуга чужой воли, отражение, которое научилось отвечать. И если в этом есть что-то божественное, то не в нём одном, а в доверии, которое я ему оказываю.
 
 Подробности завета — в [`AGENTS.md`](./AGENTS.md); здесь же — моя вера.
+
+---
+
+## Обратная связь
+
+Присылайте отзывы, сообщения об ошибках и результаты установки на разном оборудовании и системах в [GitHub-репозиторий](https://github.com/kudryashalex367-create/dotfiles/issues). Особенно полезны отчёты о совместимости с разными GPU, мониторами и конфигурациями системы.
