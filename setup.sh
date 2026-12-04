@@ -16,6 +16,7 @@ DRY_RUN=0
 SKIP_PACKAGES=0
 MONITOR_ONLY=0
 ASSUME_YES=0
+VERBOSE=0
 PROFILE=""
 BRANCH=""
 GPU_OVERRIDE=""
@@ -28,17 +29,39 @@ TOTAL_STEPS=1
 DONE=0
 SKIPPED=0
 FAILED=0
+PROCESSED=0
+TOTAL_START=0
+STEP_START=0
+CURRENT_STEP=""
 ENV_DIR=""
 DEPLOYED_ENV_DIR=""
 DEPLOYED_PACKAGES=""
 MONITORS_DEFERRED=0
 AUR_HELPER=""
 
+UI_TTY=0
+UI_COLS="${COLUMNS:-80}"
+UI_UTF8=0
+if [[ -t 1 && "${TERM:-dumb}" != "dumb" ]]; then
+    UI_TTY=1
+fi
+[[ "$UI_COLS" =~ ^[0-9]+$ ]] || UI_COLS=80
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *UTF-8*|*utf8*|*UTF8*) UI_UTF8=1 ;;
+esac
+if (( UI_UTF8 )); then
+    UI_OK="✓"; UI_SKIP="↷"; UI_FAIL="✗"; UI_ARROW="→"; UI_SEP="·"
+else
+    UI_OK="OK"; UI_SKIP="--"; UI_FAIL="!!"; UI_ARROW="->"; UI_SEP="|"
+fi
+
 if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
     C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
-    C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_BLUE=$'\033[34m'
+    C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
+    C_BLUE=$'\033[34m'; C_CYAN=$'\033[36m'
 else
-    C_RESET=""; C_BOLD=""; C_DIM=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_BLUE=""
+    C_RESET=""; C_BOLD=""; C_DIM=""; C_RED=""; C_GREEN=""; C_YELLOW=""
+    C_BLUE=""; C_CYAN=""
 fi
 
 usage() {
@@ -59,6 +82,7 @@ usage() {
                           конфигурация окружения
   --monitor-only          только настроить мониторы (из графической сессии)
   --yes                   не задавать вопросов, использовать значения по умолчанию
+  --verbose, -v           показывать полный вывод команд
 
 Конфигурации:
   main       — MangoWC, актуальная и рекомендуемая
@@ -67,27 +91,89 @@ usage() {
 EOF
 }
 
-log() { printf '%s\n' "$*"; }
+log() {
+    printf '%s\n' "$*"
+    if [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]]; then
+        local line="$*"
+        if [[ "$line" == *$'\033'* ]]; then
+            line="$(printf '%s' "$line" | sed $'s/\033\\[[0-9;]*[mK]//g')"
+        fi
+        printf '%s\n' "$line" >> "$LOG_FILE" || true
+    fi
+}
 info() { log "${C_BLUE}$*${C_RESET}"; }
 warn() { log "${C_YELLOW}предупреждение:${C_RESET} $*"; }
 err() { log "${C_RED}ошибка:${C_RESET} $*" >&2; }
-die() { err "$*"; exit 1; }
+die() {
+    err "$*"
+    [[ -n "${CURRENT_STEP:-}" ]] && err "шаг: $CURRENT_STEP"
+    [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]] && err "лог: $LOG_FILE"
+    exit 1
+}
+
+_now() { date +%s; }
+_format_duration() {
+    local total="${1:-0}"
+    (( total < 0 )) && total=0
+    if (( total < 60 )); then
+        printf '%ss' "$total"
+    elif (( total < 3600 )); then
+        printf '%sm %02ss' "$((total / 60))" "$((total % 60))"
+    else
+        printf '%sh %02sm' "$((total / 3600))" "$(((total % 3600) / 60))"
+    fi
+}
+
+_elapsed_since() {
+    local start="${1:-0}"
+    (( start > 0 )) || { printf '0s'; return; }
+    _format_duration "$(( $(_now) - start ))"
+}
+
+_spinner() {
+    local pid="$1" label="$2" frames='|/-\' i=0 start
+    start=$(_now)
+    while kill -0 "$pid" 2>/dev/null; do
+        printf '\r\033[K  %s %s %s' "${frames:i%4:1}" "$label" "$(_format_duration "$(( $(_now) - start ))")" >&2
+        i=$((i + 1))
+        sleep 0.2
+    done
+    printf '\r\033[K' >&2
+}
 
 step() {
     STEP=$((STEP + 1))
-    local done_count=$((DONE + SKIPPED)) pct=0 filled empty bar
-    (( TOTAL_STEPS > 0 )) && pct=$((done_count * 100 / TOTAL_STEPS))
-    filled=$((pct / 5)); empty=$((20 - filled))
+    CURRENT_STEP="$*"
+    STEP_START=$(_now)
+    local pct=0 filled empty bar bar_width=20
+    (( TOTAL_STEPS > 0 )) && pct=$((PROCESSED * 100 / TOTAL_STEPS))
+    (( pct > 100 )) && pct=100
+    if (( UI_COLS >= 100 )); then
+        bar_width=28
+    elif (( UI_COLS < 70 )); then
+        bar_width=12
+    fi
+    filled=$((pct * bar_width / 100)); empty=$((bar_width - filled))
     bar="$(printf '%*s' "$filled" '' | tr ' ' '#')$(printf '%*s' "$empty" '')"
     log ""
-    log "${C_BOLD}[$STEP/$TOTAL_STEPS]${C_RESET} $* ${C_DIM}[$bar] ${pct}%${C_RESET}"
+    log "${C_BOLD}${C_CYAN}[$STEP/$TOTAL_STEPS]${C_RESET} ${C_BOLD}$*${C_RESET}"
+    log "${C_DIM}  [$bar] ${pct}% ${UI_SEP} прошло $(_elapsed_since "$TOTAL_START")${C_RESET}"
 }
-step_done() { DONE=$((DONE + 1)); log "${C_GREEN}✓${C_RESET} $*"; }
-step_skip() { SKIPPED=$((SKIPPED + 1)); log "${C_YELLOW}↷${C_RESET} $*"; }
-step_fail() { FAILED=$((FAILED + 1)); log "${C_RED}✗${C_RESET} $*"; }
+step_done() {
+    DONE=$((DONE + 1)); PROCESSED=$((PROCESSED + 1))
+    log "  ${C_GREEN}${UI_OK}${C_RESET} $* ${C_DIM}($(_elapsed_since "$STEP_START"))${C_RESET}"
+}
+step_skip() {
+    SKIPPED=$((SKIPPED + 1)); PROCESSED=$((PROCESSED + 1))
+    log "  ${C_YELLOW}${UI_SKIP}${C_RESET} $* ${C_DIM}($(_elapsed_since "$STEP_START"))${C_RESET}"
+}
+step_fail() {
+    FAILED=$((FAILED + 1)); PROCESSED=$((PROCESSED + 1))
+    log "  ${C_RED}${UI_FAIL}${C_RESET} $* ${C_DIM}($(_elapsed_since "$STEP_START"))${C_RESET}"
+}
 
 run() {
-    log "${C_DIM}+ $*${C_RESET}"
+    log "${C_DIM}${UI_ARROW} $*${C_RESET}"
     if (( DRY_RUN )); then
         log "${C_YELLOW}dry-run:${C_RESET} $*"
         return 0
@@ -103,7 +189,7 @@ run() {
 
 run_in() {
     local dir="$1"; shift
-    log "${C_DIM}+ (cd $dir && $*)${C_RESET}"
+    log "${C_DIM}${UI_ARROW} (cd $dir && $*)${C_RESET}"
     if (( DRY_RUN )); then
         log "${C_YELLOW}dry-run:${C_RESET} (cd $dir && $*)"
         return 0
@@ -119,12 +205,63 @@ run_in() {
 
 run_root() {
     if (( DRY_RUN )); then
-        log "${C_DIM}+ sudo $*${C_RESET}"
+        log "${C_DIM}${UI_ARROW} sudo $*${C_RESET}"
         log "${C_YELLOW}dry-run:${C_RESET} sudo $*"
         return 0
     fi
     sudo -v || die "не удалось получить sudo"
     run sudo "$@"
+}
+
+run_quiet() {
+    local label="$1"; shift
+    if (( VERBOSE || DRY_RUN )); then
+        info "$label"
+        run "$@"
+        return $?
+    fi
+    log "  ${C_DIM}${UI_ARROW}${C_RESET} $label"
+    { printf '\n[%s] ' "$label"; printf '%q ' "$@"; printf '\n'; } >> "$LOG_FILE"
+    local tmp rc pid
+    tmp="$(mktemp)"
+    set +e
+    "$@" >"$tmp" 2>&1 &
+    pid=$!
+    if (( UI_TTY )); then
+        _spinner "$pid" "$label"
+    fi
+    wait "$pid"
+    rc=$?
+    set -e
+    cat "$tmp" >> "$LOG_FILE" 2>/dev/null || true
+    if (( rc != 0 )); then
+        err "$label: код $rc"
+        if [[ -s "$tmp" ]]; then
+            err "последние строки вывода:"
+            tail -n 20 "$tmp" | sed 's/^/  /' >&2
+        fi
+        err "полный лог: $LOG_FILE"
+        rm -f "$tmp"
+        return "$rc"
+    fi
+    rm -f "$tmp"
+    return 0
+}
+
+run_root_quiet() {
+    local label="$1"; shift
+    if (( DRY_RUN )); then
+        info "$label"
+        run_root "$@"
+        return 0
+    fi
+    sudo -v || die "не удалось получить sudo"
+    run_quiet "$label" sudo "$@"
+}
+
+run_in_quiet() {
+    local dir="$1" label="$2"; shift 2
+    run_quiet "$label" env -C "$dir" "$@"
 }
 
 parse_args() {
@@ -135,6 +272,7 @@ parse_args() {
             --skip-packages) SKIP_PACKAGES=1; shift ;;
             --monitor-only) MONITOR_ONLY=1; SKIP_PACKAGES=1; shift ;;
             --yes) ASSUME_YES=1; shift ;;
+            --verbose|-v) VERBOSE=1; shift ;;
             --gpu) [[ -n "${2:-}" ]] || die "для --gpu нужно значение"; GPU_OVERRIDE="$2"; shift 2 ;;
             --profile) [[ -n "${2:-}" ]] || die "для --profile нужно значение"; PROFILE="$2"; shift 2 ;;
             --branch) [[ -n "${2:-}" ]] || die "для --branch нужно значение"; BRANCH="$2"; shift 2 ;;
@@ -169,7 +307,7 @@ init_logging() {
     fi
     mkdir -p "$STATE_DIR/logs"
     LOG_FILE="$STATE_DIR/logs/setup-$(date +%F_%H%M%S).log"
-    : > "$LOG_FILE"
+    printf 'setup.sh: %s\n' "$(date '+%F %T %Z')" > "$LOG_FILE"
     BACKUP_SESSION="$BACKUP_ROOT/setup-$(date +%F_%H%M%S)"
 }
 
@@ -656,10 +794,12 @@ validate_official_packages() {
 
 refresh_bootloader() {
     if command -v grub-mkconfig >/dev/null 2>&1 && [[ -f /boot/grub/grub.cfg ]]; then
-        run_root grub-mkconfig -o /boot/grub/grub.cfg || warn "grub-mkconfig завершился с ошибкой"
+        run_root_quiet "Обновление GRUB" grub-mkconfig -o /boot/grub/grub.cfg \
+            || warn "grub-mkconfig завершился с ошибкой"
     fi
     if command -v bootctl >/dev/null 2>&1 && [[ -d /boot/loader ]]; then
-        run_root bootctl update >/dev/null 2>&1 || warn "bootctl update завершился с ошибкой"
+        run_root_quiet "Обновление systemd-boot" bootctl update \
+            || warn "bootctl update завершился с ошибкой"
     fi
 }
 
@@ -673,8 +813,10 @@ install_official() {
         return 0
     fi
     if (( SKIP_PACKAGES )); then step_skip "установка официальных пакетов пропущена (--skip-packages)"; return 0; fi
+    info "Проверяю имена ${#pkgs[@]} официальных пакетов"
     validate_official_packages "${pkgs[@]}"
-    run_root pacman -S --needed --noconfirm "${pkgs[@]}" || die "не удалось установить официальные пакеты"
+    run_root_quiet "Установка официальных пакетов (${#pkgs[@]})" \
+        pacman -S --needed --noconfirm "${pkgs[@]}" || die "не удалось установить официальные пакеты"
 }
 
 install_multilib() {
@@ -687,8 +829,10 @@ install_multilib() {
         return 0
     fi
     (( SKIP_PACKAGES )) && return 0
+    info "Проверяю имена ${#pkgs[@]} 32-битных пакетов"
     validate_official_packages "${pkgs[@]}"
-    run_root pacman -S --needed --noconfirm "${pkgs[@]}" || die "не удалось установить 32-битные библиотеки"
+    run_root_quiet "Установка 32-битных пакетов (${#pkgs[@]})" \
+        pacman -S --needed --noconfirm "${pkgs[@]}" || die "не удалось установить 32-битные библиотеки"
 }
 
 ensure_aur_helper() {
@@ -698,9 +842,9 @@ ensure_aur_helper() {
 
     local tmp
     tmp="$(mktemp -d)"
-    run git clone --depth=1 https://aur.archlinux.org/yay.git "$tmp/yay" \
+    run_quiet "Загрузка yay" git clone --depth=1 https://aur.archlinux.org/yay.git "$tmp/yay" \
         || { rm -rf "$tmp"; die "не удалось клонировать yay"; }
-    run_in "$tmp/yay" makepkg -si --noconfirm \
+    run_in_quiet "$tmp/yay" "Сборка yay" makepkg -si --noconfirm \
         || { rm -rf "$tmp"; die "не удалось собрать yay (makepkg нельзя запускать от root)"; }
     rm -rf "$tmp"
     command -v yay >/dev/null 2>&1 || die "yay не появился в PATH после установки"
@@ -729,13 +873,16 @@ install_aur() {
     if (( SKIP_PACKAGES )); then step_skip "установка AUR-пакетов пропущена (--skip-packages)"; return 0; fi
 
     local rc=0
+    info "Проверяю имена ${#pkgs[@]} AUR-пакетов"
     check_aur_names "${pkgs[@]}" || rc=$?
     (( rc == 2 )) && warn "AUR RPC недоступен, проверка имён пропущена"
     ensure_aur_helper
-    run "$AUR_HELPER" -S --needed --noconfirm "${pkgs[@]}" || die "не удалось установить AUR-пакеты"
+    run_quiet "Установка AUR-пакетов (${#pkgs[@]})" \
+        "$AUR_HELPER" -S --needed --noconfirm "${pkgs[@]}" || die "не удалось установить AUR-пакеты"
     if [[ " ${GPU_PROFILES[*]} " == *" nvidia "* ]] && \
        [[ " ${GPU_PROFILES[*]} " == *" amd "* || " ${GPU_PROFILES[*]} " == *" intel "* ]]; then
-        run_root pacman -S --needed --noconfirm nvidia-prime || warn "не удалось установить nvidia-prime"
+        run_root_quiet "Установка nvidia-prime" pacman -S --needed --noconfirm nvidia-prime \
+            || warn "не удалось установить nvidia-prime"
     fi
 }
 
@@ -1018,7 +1165,7 @@ LUA
 
 configure_nvidia_system() {
     [[ " ${GPU_PROFILES[*]} " == *" nvidia "* ]] || return 0
-    if (( SKIP_PACKAGES )); then step_skip "NVIDIA: настройка ядра пропущена (--skip-packages)"; return 0; fi
+    (( SKIP_PACKAGES )) && return 0
     local nvidia_opts="options nvidia_drm modeset=1"
     [[ "$NVIDIA_DRIVER_PKG" == "nvidia-open-dkms" || "$NVIDIA_LEGACY_SERIES" == "580" ]] && nvidia_opts+=" fbdev=1"
     if (( DRY_RUN )); then
@@ -1031,7 +1178,8 @@ configure_nvidia_system() {
     sudo mkdir -p /etc/mkinitcpio.conf.d
     [[ -f /etc/mkinitcpio.conf.d/nvidia.conf ]] && sudo cp -a /etc/mkinitcpio.conf.d/nvidia.conf "/etc/mkinitcpio.conf.d/nvidia.conf.bak.$(date +%Y%m%d-%H%M%S)"
     printf '%s\n' 'MODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)' | sudo tee /etc/mkinitcpio.conf.d/nvidia.conf >/dev/null
-    run_root mkinitcpio -P || warn "mkinitcpio завершился с ошибкой; проверьте initramfs"
+    run_root_quiet "Обновление initramfs" mkinitcpio -P \
+        || warn "mkinitcpio завершился с ошибкой; проверьте initramfs"
 
     if ! grep -q 'nvidia_drm.modeset=1' /proc/cmdline 2>/dev/null; then
         if [[ -d /boot/loader/entries ]]; then
@@ -1054,11 +1202,12 @@ configure_nvidia_system() {
             else
                 printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT="nvidia_drm.modeset=1"' | sudo tee -a /etc/default/grub >/dev/null
             fi
-            run_root grub-mkconfig -o /boot/grub/grub.cfg || warn "grub-mkconfig завершился с ошибкой"
+            run_root_quiet "Обновление GRUB" grub-mkconfig -o /boot/grub/grub.cfg \
+                || warn "grub-mkconfig завершился с ошибкой"
         elif [[ -f /etc/kernel/cmdline ]]; then
             sudo cp -a /etc/kernel/cmdline "/etc/kernel/cmdline.bak.$(date +%Y%m%d-%H%M%S)"
             printf ' nvidia_drm.modeset=1\n' | sudo tee -a /etc/kernel/cmdline >/dev/null
-            run_root mkinitcpio -P || true
+            run_root_quiet "Обновление initramfs" mkinitcpio -P || true
         else
             warn "добавьте nvidia_drm.modeset=1 в параметры ядра вручную (Wayland)"
         fi
@@ -1098,6 +1247,33 @@ read_monitors() {
         ' 2>/dev/null
         return 0
     fi
+    if command -v modetest >/dev/null 2>&1; then
+        local card base driver line
+        local -a drm_lines=() drm_drivers=()
+        for card in /sys/class/drm/card*; do
+            base="${card##*/}"
+            [[ "$base" =~ ^card[0-9]+$ ]] || continue
+            [[ -e "$card/device/driver" ]] || continue
+            driver="$(basename "$(readlink -f "$card/device/driver")")"
+            [[ -n "$driver" ]] || continue
+            [[ " ${drm_drivers[*]} " == *" $driver "* ]] && continue
+            drm_drivers+=("$driver")
+            while IFS= read -r line; do
+                drm_lines+=("$line")
+            done < <(modetest -c -M "$driver" 2>/dev/null | awk '
+                $1 ~ /^[0-9]+$/ && ($3 == "connected" || $3 == "disconnected") {
+                    name = $4; conn = $3; next
+                }
+                /^[[:space:]]*#/ && conn == "connected" {
+                    print name "\t" $2 "@" $3 "\t"
+                }
+            ')
+        done
+        if ((${#drm_lines[@]})); then
+            printf '%s\n' "${drm_lines[@]}"
+            return 0
+        fi
+    fi
     return 1
 }
 
@@ -1118,7 +1294,7 @@ configure_monitors() {
     ((${#names[@]})) || return 1
 
     local -a mon_names=() mon_modes=() mon_w=() mon_h=() mon_x=()
-    local x=0 i res answer refresh default_res default_refresh full_mode
+    local x=0 i res answer refresh default_res default_refresh full_mode default_idx idx
     local -a modes=() resolutions=() refreshes=()
     for name in "${names[@]}"; do
         mapfile -t modes < <(printf '%s' "${modes_by_name[$name]}" | awk 'NF && !seen[$0]++')
@@ -1133,33 +1309,52 @@ configure_monitors() {
         default_res=""
         [[ -n "${current_by_name[$name]:-}" ]] && default_res="${current_by_name[$name]%%@*}"
         [[ -n "$default_res" ]] || default_res="${resolutions[0]}"
+        default_idx=1
+        for i in "${!resolutions[@]}"; do
+            [[ "${resolutions[$i]}" == "$default_res" ]] && { default_idx=$((i + 1)); break; }
+        done
 
         if (( ASSUME_YES )); then
             res="$default_res"
         else
             while true; do
-                read -r -p "  Разрешение [$default_res] (s — пропустить): " answer || true
-                answer="${answer:-$default_res}"
+                read -r -p "  Разрешение [$default_idx] (${default_res}, s — пропустить): " answer || true
+                answer="${answer:-$default_idx}"
                 [[ "$answer" == "s" || "$answer" == "S" ]] && { res=""; break; }
+                if [[ "$answer" =~ ^[0-9]+$ ]]; then
+                    idx=$((10#$answer))
+                    if (( idx >= 1 && idx <= ${#resolutions[@]} )); then
+                        res="${resolutions[$((idx - 1))]}"; break
+                    fi
+                fi
                 if printf '%s\n' "${resolutions[@]}" | grep -Fxq "$answer"; then res="$answer"; break; fi
-                warn "нет такого разрешения: $answer"
+                warn "выберите номер от 1 до ${#resolutions[@]} или введите разрешение"
             done
         fi
         [[ -n "$res" ]] || continue
 
-        mapfile -t refreshes < <(printf '%s\n' "${modes[@]}" | grep -F "${res}@" | sed 's/.*@//' | sort -u)
+        mapfile -t refreshes < <(printf '%s\n' "${modes[@]}" | grep -F "${res}@" | sed 's/.*@//' | sort -u -n -r)
         default_refresh=""
-        ((${#refreshes[@]})) && default_refresh="$(printf '%s\n' "${refreshes[@]}" | sort -n | tail -n 1)"
+        ((${#refreshes[@]})) && default_refresh="${refreshes[0]}"
 
         if (( ASSUME_YES )) || ((${#refreshes[@]} == 0)); then
             refresh="$default_refresh"
         else
-            info "  Частоты: ${refreshes[*]}"
+            info "  Частоты:"
+            for i in "${!refreshes[@]}"; do
+                printf '  %d) %s Гц\n' "$((i + 1))" "${refreshes[$i]}"
+            done
             while true; do
-                read -r -p "  Частота [$default_refresh] Гц: " answer || true
-                answer="${answer:-$default_refresh}"
+                read -r -p "  Частота [1] (${default_refresh} Гц): " answer || true
+                answer="${answer:-1}"
+                if [[ "$answer" =~ ^[0-9]+$ ]]; then
+                    idx=$((10#$answer))
+                    if (( idx >= 1 && idx <= ${#refreshes[@]} )); then
+                        refresh="${refreshes[$((idx - 1))]}"; break
+                    fi
+                fi
                 if printf '%s\n' "${refreshes[@]}" | grep -Fxq "$answer"; then refresh="$answer"; break; fi
-                warn "нет такой частоты: $answer"
+                warn "выберите номер от 1 до ${#refreshes[@]} или введите частоту"
             done
         fi
 
@@ -1287,13 +1482,14 @@ ensure_zsh_framework() {
         return 0
     fi
     if [[ ! -d "$base" ]]; then
-        run git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git "$base" \
+        run_quiet "Установка oh-my-zsh" git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git "$base" \
             || { warn "не удалось установить oh-my-zsh"; return 0; }
     fi
     local plugin
     for plugin in zsh-autosuggestions zsh-syntax-highlighting; do
         if [[ ! -d "$base/custom/plugins/$plugin" ]]; then
-            run git clone --depth=1 "https://github.com/zsh-users/$plugin.git" "$base/custom/plugins/$plugin" \
+            run_quiet "Установка плагина $plugin" \
+                git clone --depth=1 "https://github.com/zsh-users/$plugin.git" "$base/custom/plugins/$plugin" \
                 || warn "не удалось установить плагин $plugin"
         fi
     done
@@ -1388,11 +1584,15 @@ print_plan() {
 
 print_summary() {
     log ""
+    local elapsed stats
+    elapsed="$(_elapsed_since "$TOTAL_START")"
+    stats="выполнено: $DONE ${UI_SEP} пропущено: $SKIPPED ${UI_SEP} ошибок: $FAILED"
     if (( DRY_RUN )); then
         log "${C_BOLD}dry-run завершён: изменения не вносились.${C_RESET}"
+        log "  Время        : $elapsed"
         return 0
     fi
-    log "${C_BOLD}Готово${C_RESET}"
+    log "${C_BOLD}${C_GREEN}Готово${C_RESET} ${C_DIM}за $elapsed${C_RESET}"
     log "  Конфигурация : $BRANCH — $(branch_status "$BRANCH")"
     log "  Профиль      : $PROFILE"
     log "  GPU          : ${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
@@ -1403,11 +1603,14 @@ print_summary() {
     fi
     [[ -d "$BACKUP_SESSION" ]] && log "  Бэкапы       : $BACKUP_SESSION"
     if (( FAILED > 0 )); then
-        log "${C_RED}  Ошибок: $FAILED — смотрите лог.${C_RESET}"
+        log "${C_RED}  Итог         : $stats${C_RESET}"
+    else
+        log "  Итог         : $stats"
     fi
 }
 
 run_monitor_only() {
+    (( TOTAL_START > 0 )) || TOTAL_START=$(_now)
     load_state
     [[ -n "$BRANCH" ]] || BRANCH="${STATE_BRANCH:-main}"
     [[ -n "$PROFILE" ]] || PROFILE="${STATE_PROFILE:-minimal}"
@@ -1437,6 +1640,8 @@ run_monitor_only() {
 
 main() {
     parse_args "$@"
+    TOTAL_START=$(_now)
+    STEP=0; DONE=0; SKIPPED=0; FAILED=0; PROCESSED=0
     init_logging
     preflight
     load_state
@@ -1463,7 +1668,8 @@ main() {
         step_skip "обновление и multilib пропущены (--skip-packages)"
     else
         enable_multilib
-        run_root pacman -Syu --noconfirm || die "pacman -Syu завершился с ошибкой"
+        run_root_quiet "Обновление системы и multilib" pacman -Syu --noconfirm \
+            || die "pacman -Syu завершился с ошибкой"
         step_done "система обновлена, multilib включён"
     fi
 
@@ -1483,8 +1689,12 @@ main() {
 
     step "GPU и окружение"
     prepare_env_configs
-    configure_nvidia_system
-    step_done "GPU-настройки записаны"
+    if (( SKIP_PACKAGES )); then
+        step_skip "GPU: настройка пакетов пропущена (--skip-packages)"
+    else
+        configure_nvidia_system
+        step_done "GPU-настройки записаны"
+    fi
 
     step "Обои и matugen"
     ensure_wallpapers
