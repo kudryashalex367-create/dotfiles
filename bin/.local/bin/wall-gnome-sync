@@ -98,7 +98,19 @@ def sync_wallpaper(force=False):
         except Exception:
             pass
 
+    current_awww = None
+    if os.path.isfile(last_awww_file):
+        try:
+            with open(last_awww_file, "r", encoding="utf-8") as f:
+                current_awww = f.read().strip()
+        except Exception:
+            pass
+
     changed = (path != current_last)
+    # Смену из Mango уже применил wall-random/wall-picker: обои в awww те же,
+    # палитра запущена ими. Не дублируем matugen и не дёргаем композитор.
+    if changed and current_awww == path:
+        changed = False
 
     if changed or force:
         try:
@@ -119,13 +131,6 @@ def sync_wallpaper(force=False):
 
     # If awww is running, make sure background is displayed
     if awww_is_running():
-        current_awww = None
-        if os.path.isfile(last_awww_file):
-            try:
-                with open(last_awww_file, "r", encoding="utf-8") as f:
-                    current_awww = f.read().strip()
-            except Exception:
-                pass
         if current_awww != path or changed:
             subprocess.run(
                 [

@@ -24,6 +24,10 @@ detect_max_hz() {
     local hz=""
     if command -v hyprctl >/dev/null 2>&1 && hyprctl monitors -j >/dev/null 2>&1; then
         hz=$(hyprctl monitors -j 2>/dev/null | jq -r '[.[].refreshRate // 0] | max // 0' 2>/dev/null)
+    elif command -v mmsg >/dev/null 2>&1 && mmsg get all-monitors >/dev/null 2>&1; then
+        local mango_conf="${XDG_CONFIG_HOME:-$HOME/.config}/mango/monitors.conf"
+        [[ -r "$mango_conf" ]] && \
+            hz=$(sed -n 's/.*refresh:\([0-9]\+\).*/\1/p' "$mango_conf" | sort -n | tail -n 1)
     elif command -v niri >/dev/null 2>&1 && niri msg -j outputs >/dev/null 2>&1; then
         hz=$(niri msg -j outputs 2>/dev/null | jq -r '[.[] | .modes[]? | (.refresh_rate // 0) / (if .refresh_rate > 1000 then 1000 else 1 end)] | max // 0' 2>/dev/null)
     elif command -v wlr-randr >/dev/null 2>&1; then
@@ -43,7 +47,17 @@ if [ ! -d "$WALL_DIR" ]; then
 fi
 
 # Находим все картинки (jpg, png, webp) и выбираем одну случайную через shuf
-RANDOM_WALL=$(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.webp" \) -print | shuf -n 1)
+LAST_WALL=""
+for state in "$STATE_DIR/last_awww" "$STATE_DIR/last"; do
+    [[ -r "$state" ]] || continue
+    LAST_WALL="$(<"$state")"
+    [[ -n "$LAST_WALL" ]] && break
+done
+
+RANDOM_WALL=$(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.webp" \) -print | grep -vFx -- "$LAST_WALL" | shuf -n 1 || true)
+if [[ -z "$RANDOM_WALL" && -n "$LAST_WALL" && -f "$LAST_WALL" ]]; then
+    RANDOM_WALL="$LAST_WALL"
+fi
 
 # Если ничего не нашли — выходим
 if [ -z "$RANDOM_WALL" ]; then
@@ -61,8 +75,9 @@ if ! pgrep -x "awww-daemon" > /dev/null; then
 fi
 
 # 1. Загружаем обои через awww: частота по самому быстрому монитору, 0.8 с
+TRANSITION_DURATION=0.8
 awww img "$RANDOM_WALL" --transition-type wipe --transition-step 90 \
-    --transition-fps "$WALL_FPS" --transition-duration 0.8
+    --transition-fps "$WALL_FPS" --transition-duration "$TRANSITION_DURATION"
 mkdir -p "$STATE_DIR"
 printf '%s\n' "$RANDOM_WALL" > "$STATE_DIR/last_awww" 2>/dev/null || true
 
@@ -70,11 +85,11 @@ printf '%s\n' "$RANDOM_WALL" > "$STATE_DIR/last_awww" 2>/dev/null || true
 gsettings set org.gnome.desktop.background picture-uri "file://$RANDOM_WALL"
 gsettings set org.gnome.desktop.background picture-uri-dark "file://$RANDOM_WALL"
 
-# 3. Палитру считаем в фоне с низким приоритетом, чтобы не дёргать анимацию
+# 3. Палитру считаем после шторки, чтобы reload Mango не совпал с анимацией
 (
+    sleep 0.9
     setsid -w nice -n 10 ionice -c 3 "$HOME/.local/bin/wall-colors" --colors-only "$RANDOM_WALL" >/dev/null 2>&1 || \
         notify_once "(>_<) matugen" "matugen не смог перекрасить (проверь ~/.config/matugen)" low 5000
+    WALL_NAME=$(basename "$RANDOM_WALL")
+    notify_once "(◕‿◕) Обои обновлены" "$WALL_NAME" normal 2500
 ) &
-
-WALL_NAME=$(basename "$RANDOM_WALL")
-notify_once "(◕‿◕) Обои обновлены" "$WALL_NAME" normal 2500

@@ -16,6 +16,10 @@
         "deepseek-v4.1-flash-1017": {
           "name": "DeepSeek V4.1 Flash 1017",
           "tool_call": true
+        },
+        "gpt-6.2-sol": {
+          "name": "GPT 6.2 Sol",
+          "tool_call": true
         }
       }
     }
