@@ -38,6 +38,13 @@ printf '%s\n' "$img" > "$state_dir/last"
 # Стабильная ссылка для hyprlock и других клиентов без привязки к имени файла.
 ln -sfn "$img" "$state_dir/current" 2>/dev/null || true
 
+# Шрифт для шаблонов matugen выбирается установщиком по языку.
+matugen_vars="${XDG_CONFIG_HOME:-$HOME/.config}/matugen/vars.json"
+if [[ ! -r "$matugen_vars" ]]; then
+    mkdir -p "$(dirname "$matugen_vars")"
+    printf '{\n  "font_mono": "JetBrainsMono Nerd Font"\n}\n' > "$matugen_vars" 2>/dev/null || true
+fi
+
 # 1. Обои (пропускаем, если вызвано с --colors-only)
 if (( colors_only == 0 )); then
     awww img "$img" 2>/dev/null || true
@@ -58,7 +65,13 @@ fi
 # падает с "not a terminal", если stdout/stderr перенаправлены.
 palette_type="${PALETTE_TYPE:-scheme-fidelity}"
 palette_prefer="${PALETTE_PREFER:-saturation}"
-if ! matugen_out=$(matugen image "$img" --mode dark --type "$palette_type" --prefer "$palette_prefer" </dev/null 2>&1); then
+matugen_args=(image "$img" --mode dark --type "$palette_type" --prefer "$palette_prefer")
+if [[ -r "$matugen_vars" ]]; then
+    matugen_args+=(--import-json "$matugen_vars")
+else
+    matugen_args+=(--import-json-string '{"font_mono":"JetBrainsMono Nerd Font"}')
+fi
+if ! matugen_out=$(matugen "${matugen_args[@]}" </dev/null 2>&1); then
     echo "$matugen_out" >&2
     echo "matugen упал — см. ошибку выше" >&2
     echo "если ругается на --type/--prefer: сбрось PALETTE_TYPE/PALETTE_PREFER и сверься с matugen --help" >&2

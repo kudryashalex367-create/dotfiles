@@ -246,7 +246,9 @@ cd ~/dotfiles
 ./setup.sh --monitor-only
 ```
 
-Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--profile minimal|full`, `--branch main|niri|hyprland`, `--nvidia closed|open|580|470|390`.
+Язык можно выбрать интерактивно или флагом `--lang en|ru`. Для русского используется шрифт с поддержкой кириллицы (`FiraCode Nerd Font`), для английского — `JetBrainsMono Nerd Font`; выбор применяется к kitty, fuzzel, mako и fontconfig.
+
+Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--profile minimal|full`, `--branch main|niri|hyprland`, `--nvidia closed|open|580|470|390`, `--lang en|ru`.
 
 ---
 

@@ -21,6 +21,7 @@ PROFILE=""
 BRANCH=""
 GPU_OVERRIDE=""
 NVIDIA_DRIVER_OVERRIDE="${DOTFILES_NVIDIA_DRIVER:-}"
+DOTFILES_LANG="${DOTFILES_LANG:-}"
 
 LOG_FILE="/dev/null"
 BACKUP_SESSION=""
@@ -90,6 +91,7 @@ usage() {
                           переопределить автоопределение GPU
   --nvidia open|closed|580|470|390
                           драйвер NVIDIA (по умолчанию закрытый под поколение)
+  --lang en|ru            язык интерфейса и шрифт (ru — с кириллицей)
   --profile minimal|full  профиль пакетов
   --branch main|niri|hyprland
                           конфигурация окружения
@@ -391,6 +393,7 @@ parse_args() {
             --verbose|-v) VERBOSE=1; shift ;;
             --gpu) [[ -n "${2:-}" ]] || die "для --gpu нужно значение"; GPU_OVERRIDE="$2"; shift 2 ;;
             --nvidia) [[ -n "${2:-}" ]] || die "для --nvidia нужно значение"; NVIDIA_DRIVER_OVERRIDE="$2"; shift 2 ;;
+            --lang) [[ -n "${2:-}" ]] || die "для --lang нужно значение"; DOTFILES_LANG="$2"; shift 2 ;;
             --profile) [[ -n "${2:-}" ]] || die "для --profile нужно значение"; PROFILE="$2"; shift 2 ;;
             --branch) [[ -n "${2:-}" ]] || die "для --branch нужно значение"; BRANCH="$2"; shift 2 ;;
             *) die "неизвестная опция: $1 (см. --help)" ;;
@@ -419,6 +422,12 @@ parse_args() {
         case "$NVIDIA_DRIVER_OVERRIDE" in
             open|closed|580|470|390) ;;
             *) die "--nvidia: поддерживаются open, closed, 580, 470, 390" ;;
+        esac
+    fi
+    if [[ -n "$DOTFILES_LANG" ]]; then
+        case "$DOTFILES_LANG" in
+            en|ru) ;;
+            *) die "--lang: поддерживаются en и ru" ;;
         esac
     fi
 }
@@ -465,6 +474,9 @@ load_state() {
     fi
     DEPLOYED_ENV_DIR="${STATE_DEPLOYED_ENV_DIR:-}"
     DEPLOYED_PACKAGES="${STATE_DEPLOYED_PACKAGES:-}"
+    if [[ -z "$DOTFILES_LANG" && -n "${STATE_LANGUAGE:-}" ]]; then
+        DOTFILES_LANG="$STATE_LANGUAGE"
+    fi
 }
 
 save_state() {
@@ -478,6 +490,7 @@ STATE_ENV_DIR='$ENV_DIR'
 STATE_PROFILE='$PROFILE'
 STATE_GPU='$gpu_csv'
 STATE_PRIMARY='$GPU_PRIMARY'
+STATE_LANGUAGE='$DOTFILES_LANG'
 STATE_DEPLOYED_ENV_DIR='$DEPLOYED_ENV_DIR'
 STATE_DEPLOYED_PACKAGES='$DEPLOYED_PACKAGES'
 STATE_MONITORS_DEFERRED='$MONITORS_DEFERRED'
@@ -531,6 +544,55 @@ choose_profile() {
         1|minimal) PROFILE="minimal" ;;
         2|full) PROFILE="full" ;;
         *) die "неизвестный профиль: $answer" ;;
+    esac
+}
+
+detect_default_language() {
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+        ru*|*_RU*|*_RU.*) echo ru ;;
+        *) echo en ;;
+    esac
+}
+
+language_font_mono() {
+    if [[ "${DOTFILES_LANG:-$(detect_default_language)}" == "ru" ]]; then
+        echo "FiraCode Nerd Font"
+    else
+        echo "JetBrainsMono Nerd Font"
+    fi
+}
+
+language_packages() {
+    if [[ "${DOTFILES_LANG:-$(detect_default_language)}" == "ru" ]]; then
+        echo "ttf-firacode-nerd"
+    fi
+    return 0
+}
+
+choose_language() {
+    if [[ -n "$DOTFILES_LANG" ]]; then
+        case "$DOTFILES_LANG" in
+            en|ru) return 0 ;;
+            *) die "неизвестный язык: $DOTFILES_LANG" ;;
+        esac
+    fi
+    if [[ -n "${STATE_LANGUAGE:-}" && "$ASSUME_YES" -eq 1 ]]; then DOTFILES_LANG="$STATE_LANGUAGE"; return 0; fi
+
+    local default_choice="1" answer
+    [[ "$(detect_default_language)" == "ru" ]] && default_choice="2"
+    if (( ASSUME_YES )); then
+        if [[ "$default_choice" == "2" ]]; then DOTFILES_LANG="ru"; else DOTFILES_LANG="en"; fi
+        return 0
+    fi
+
+    _section "Язык и шрифт"
+    _option 1 "$default_choice" English "JetBrainsMono Nerd Font"
+    _option 2 "$default_choice" Русский "FiraCode Nerd Font (кириллица)"
+    read -r -p "$(_prompt "Язык [$default_choice]:")" answer || true
+    case "${answer:-$default_choice}" in
+        1|en|english) DOTFILES_LANG="en" ;;
+        2|ru|русский|russian) DOTFILES_LANG="ru" ;;
+        *) die "неизвестный язык: $answer" ;;
     esac
 }
 
@@ -952,6 +1014,7 @@ build_official_list() {
         cpu_packages
         branch_packages
         gpu_official_packages
+        language_packages
         if [[ "$PROFILE" == "full" ]]; then full_packages; fi
     } | sort -u
 }
@@ -1317,6 +1380,30 @@ check_repo_configs() {
     require_line "$cfg" "source_optional=~/.config/mango/monitors.conf"
 }
 
+apply_language_configs() {
+    local mono vars conf
+    mono="$(language_font_mono)"
+    vars="{
+  \"font_mono\": \"$mono\"
+}"
+    write_managed_file "$HOME/.config/matugen/vars.json" "$vars"
+    conf="<?xml version=\"1.0\"?>
+<!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">
+<fontconfig>
+  <alias binding=\"same\">
+    <family>sans-serif</family>
+    <prefer><family>Noto Sans</family></prefer>
+    <default><family>DejaVu Sans</family></default>
+  </alias>
+  <alias binding=\"same\">
+    <family>monospace</family>
+    <prefer><family>$mono</family></prefer>
+    <default><family>Noto Sans Mono</family></default>
+  </alias>
+</fontconfig>"
+    write_managed_file "$HOME/.config/fontconfig/conf.d/60-dotfiles-language.conf" "$conf"
+}
+
 prepare_env_configs() {
     fix_legacy_paths
     local pair var val
@@ -1410,6 +1497,7 @@ LUA
         [[ -n "$var" ]] && env_body+=$'\n'"$var=$val"
     done
     write_managed_file "$HOME/.config/environment.d/90-dotfiles-gpu.conf" "$env_body"
+    apply_language_configs
 }
 
 configure_nvidia_system() {
@@ -1797,6 +1885,7 @@ print_plan() {
     _section "План установки"
     _field "Окружение" "$(branch_status "$BRANCH")"
     _field "Профиль" "$PROFILE"
+    _field "Язык" "${DOTFILES_LANG:-$(detect_default_language)} ($(language_font_mono))"
     _field "GPU" "${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
     if [[ -n "$NVIDIA_DRIVER_PKG" ]]; then _field "NVIDIA" "$(nvidia_driver_label)"; fi
     if (( SKIP_PACKAGES )); then
@@ -1858,6 +1947,7 @@ print_summary() {
     _field "Время" "$(_elapsed_since "$TOTAL_START")"
     _field "$done_label" "${C_GREEN}$DONE${C_RESET} ${UI_SEP} Пропущено: ${C_YELLOW}$SKIPPED${C_RESET} ${UI_SEP} Ошибки: ${C_RED}$FAILED${C_RESET}"
     _field "Окружение" "$(branch_status "$BRANCH") ${UI_SEP} $PROFILE"
+    _field "Язык" "${DOTFILES_LANG:-$(detect_default_language)} ($(language_font_mono))"
     _field "GPU" "${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
     if [[ -n "$NVIDIA_DRIVER_PKG" ]]; then _field "NVIDIA" "$(nvidia_driver_label)"; fi
     if (( ! DRY_RUN )); then _field "Лог" "$LOG_FILE"; fi
@@ -1922,6 +2012,7 @@ main() {
 
     choose_branch
     choose_profile
+    choose_language
     detect_gpu
     resolve_nvidia_driver
     ensure_worktree

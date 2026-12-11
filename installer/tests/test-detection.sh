@@ -53,6 +53,16 @@ for pair in \
     check_eq "nvidia default $fixture" "$NVIDIA_DRIVER_PKG/$NVIDIA_DRIVER_AUR" "$want"
 done
 
+DOTFILES_LANG=ru
+check_eq "ru font" "$(language_font_mono)" "FiraCode Nerd Font"
+check_eq "ru font package" "$(language_packages)" "ttf-firacode-nerd"
+DOTFILES_LANG=en
+check_eq "en font" "$(language_font_mono)" "JetBrainsMono Nerd Font"
+check_eq "en font package" "$(language_packages)" ""
+DOTFILES_LANG=""
+ASSUME_YES=1 STATE_LANGUAGE=ru choose_language
+check_eq "language from state" "$DOTFILES_LANG" "ru"
+
 DOTFILES_TEST_PCI="$FIX/qemu-virtio.tsv" DOTFILES_TEST_VIRT=1 detect_gpu
 check_eq "qemu venus/virtio" "$GPU_VIRTIO" "1"
 
