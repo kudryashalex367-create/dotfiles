@@ -14,9 +14,55 @@ notify_once() {
     notify-send -u "$urgency" -t "$timeout" -a "Wall-Random" "$summary" "$body" 2>/dev/null || true
 }
 
+run_palette() {
+    local wall="$1"
+    if setsid -w nice -n 10 ionice -c 3 "$HOME/.local/bin/wall-colors" --colors-only "$wall" >/dev/null 2>&1; then
+        notify_once "(◕‿◕) Обои обновлены" "$(basename "$wall")" normal 2500
+    else
+        notify_once "(>_<) matugen" "matugen не смог перекрасить (проверь ~/.config/matugen)" low 5000
+    fi
+    printf '%s\n' "$wall" > "$PALETTE_DONE" 2>/dev/null || true
+}
+
+# Дебаунс: при серии быстрых запусков воркер ждёт, пока путь в pending
+# перестанет меняться, и считает палитру один раз — по последним обоям.
+schedule_palette() {
+    local wall="$1" cur prev
+    printf '%s\n' "$wall" > "$PALETTE_PENDING" 2>/dev/null || true
+
+    if ! command -v flock >/dev/null 2>&1; then
+        ( sleep 0.9; run_palette "$wall" ) &
+        return 0
+    fi
+
+    (
+        exec 9>"$PALETTE_LOCK"
+        flock -x 9
+
+        cur="$(cat "$PALETTE_PENDING" 2>/dev/null || true)"
+        [[ -n "$cur" ]] || exit 0
+        # Эти обои уже посчитаны предыдущим воркером — выходим.
+        [[ -r "$PALETTE_DONE" && "$(<"$PALETTE_DONE")" == "$cur" ]] && exit 0
+
+        prev="$cur"
+        while :; do
+            sleep 0.9
+            cur="$(cat "$PALETTE_PENDING" 2>/dev/null || true)"
+            [[ -n "$cur" ]] || exit 0
+            [[ "$cur" == "$prev" ]] && break
+            prev="$cur"
+        done
+
+        run_palette "$cur"
+    ) &
+}
+
 # Директория с обоями
 WALL_DIR="$HOME/wallpapers"
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
+PALETTE_PENDING="$STATE_DIR/palette-pending"
+PALETTE_DONE="$STATE_DIR/palette-done"
+PALETTE_LOCK="$STATE_DIR/palette-runner.lock"
 
 # Максимальная частота подключённых мониторов — чтобы анимация не шла
 # быстрее, чем умеет самый быстрый экран, и не тормозила на 60 Гц.
@@ -85,11 +131,7 @@ printf '%s\n' "$RANDOM_WALL" > "$STATE_DIR/last_awww" 2>/dev/null || true
 gsettings set org.gnome.desktop.background picture-uri "file://$RANDOM_WALL"
 gsettings set org.gnome.desktop.background picture-uri-dark "file://$RANDOM_WALL"
 
-# 3. Палитру считаем после шторки, чтобы reload Mango не совпал с анимацией
-(
-    sleep 0.9
-    setsid -w nice -n 10 ionice -c 3 "$HOME/.local/bin/wall-colors" --colors-only "$RANDOM_WALL" >/dev/null 2>&1 || \
-        notify_once "(>_<) matugen" "matugen не смог перекрасить (проверь ~/.config/matugen)" low 5000
-    WALL_NAME=$(basename "$RANDOM_WALL")
-    notify_once "(◕‿◕) Обои обновлены" "$WALL_NAME" normal 2500
-) &
+# 3. Палитру считаем после шторки, чтобы reload Mango не совпал с анимацией.
+#    Дебаунс: при нескольких запусках подряд matugen отработает только
+#    по последним обоям, а не на каждое переключение.
+schedule_palette "$RANDOM_WALL"
