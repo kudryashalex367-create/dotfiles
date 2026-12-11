@@ -168,9 +168,10 @@ recvid() {
 [[ -f "$HOME/.zshrc_secrets" ]] && source "$HOME/.zshrc_secrets"
 
 oc-dots()  { (cd "$DOTFILES" && AI_AGENT_RUNNING=1 opencode "$@") }
-agy-dots() {
-  (
-    cd "$DOTFILES" && \
+_agy_in() {
+  local dir="$1"; shift
+  mkdir -p "$dir" && (
+    cd "$dir" && \
     http_proxy="http://127.0.0.1:10809" \
     https_proxy="http://127.0.0.1:10809" \
     HTTP_PROXY="http://127.0.0.1:10809" \
@@ -178,6 +179,8 @@ agy-dots() {
     AI_AGENT_RUNNING=1 agy "$@"
   )
 }
+agy-dots() { _agy_in "$DOTFILES" "$@" }
+agy-cad()  { _agy_in "$HOME/cad-ai" "$@" }
 
 # Added by Antigravity CLI installer
 export PATH="$HOME/.local/bin:$PATH"
