@@ -88,6 +88,8 @@ usage() {
   --skip-packages         не устанавливать пакеты и не обновлять систему
   --gpu amd|intel|nvidia|qemu[,..]
                           переопределить автоопределение GPU
+  --nvidia open|closed|580|470|390
+                          драйвер NVIDIA (по умолчанию закрытый под поколение)
   --profile minimal|full  профиль пакетов
   --branch main|niri|hyprland
                           конфигурация окружения
@@ -388,6 +390,7 @@ parse_args() {
             --yes) ASSUME_YES=1; shift ;;
             --verbose|-v) VERBOSE=1; shift ;;
             --gpu) [[ -n "${2:-}" ]] || die "для --gpu нужно значение"; GPU_OVERRIDE="$2"; shift 2 ;;
+            --nvidia) [[ -n "${2:-}" ]] || die "для --nvidia нужно значение"; NVIDIA_DRIVER_OVERRIDE="$2"; shift 2 ;;
             --profile) [[ -n "${2:-}" ]] || die "для --profile нужно значение"; PROFILE="$2"; shift 2 ;;
             --branch) [[ -n "${2:-}" ]] || die "для --branch нужно значение"; BRANCH="$2"; shift 2 ;;
             *) die "неизвестная опция: $1 (см. --help)" ;;
@@ -411,6 +414,12 @@ parse_args() {
         for g in "${_gpus[@]}"; do
             case "$g" in amd|intel|nvidia|qemu) ;; *) die "--gpu: поддерживаются amd, intel, nvidia, qemu" ;; esac
         done
+    fi
+    if [[ -n "$NVIDIA_DRIVER_OVERRIDE" ]]; then
+        case "$NVIDIA_DRIVER_OVERRIDE" in
+            open|closed|580|470|390) ;;
+            *) die "--nvidia: поддерживаются open, closed, 580, 470, 390" ;;
+        esac
     fi
 }
 
@@ -561,7 +570,7 @@ INTEL_OLD=0
 detect_gpu() {
     local virt=0 first_physical="" boot_physical="" vendor device class driver boot name profile intel_name=""
     GPU_SET=(); GPU_PROFILES=(); GPU_VIRTIO=0; GPU_QXL=0; GPU_NVIDIA_NAME=""; INTEL_OLD=0
-    NVIDIA_DRIVER_PKG=""; NVIDIA_DRIVER_AUR=0; NVIDIA_LEGACY_SERIES=""
+    NVIDIA_DRIVER_PKG=""; NVIDIA_DRIVER_AUR=0; NVIDIA_LEGACY_SERIES=""; NVIDIA_DRIVER_KIND=""
     is_virtualized && virt=1
 
     while IFS=$'\t' read -r vendor device class driver boot name; do
@@ -637,42 +646,131 @@ detect_nvidia_series() {
 NVIDIA_DRIVER_PKG=""
 NVIDIA_DRIVER_AUR=0
 NVIDIA_LEGACY_SERIES=""
+NVIDIA_DRIVER_KIND=""
+
+nvidia_closed_choice() {
+    case "$1" in
+        pascal|maxwell) echo 580 ;;
+        kepler) echo 470 ;;
+        legacy) echo 390 ;;
+        *) echo closed ;;
+    esac
+}
+
+prompt_nvidia_legacy() {
+    local answer
+    read -r -p "$(_prompt "Легаси-серия NVIDIA (580/470/390):")" answer || true
+    case "$answer" in
+        580|470|390) printf '%s\n' "$answer" ;;
+        *) die "неизвестная серия NVIDIA: ${answer:-пусто}" ;;
+    esac
+}
+
+apply_nvidia_driver() {
+    case "$1" in
+        closed) NVIDIA_DRIVER_KIND="closed"; NVIDIA_DRIVER_PKG="nvidia-dkms"; NVIDIA_DRIVER_AUR=0; NVIDIA_LEGACY_SERIES="" ;;
+        open) NVIDIA_DRIVER_KIND="open"; NVIDIA_DRIVER_PKG="nvidia-open-dkms"; NVIDIA_DRIVER_AUR=0; NVIDIA_LEGACY_SERIES="" ;;
+        580|470|390)
+            NVIDIA_DRIVER_KIND="legacy"
+            NVIDIA_DRIVER_PKG="nvidia-${1}xx-dkms"
+            NVIDIA_DRIVER_AUR=1
+            NVIDIA_LEGACY_SERIES="$1" ;;
+        *) die "неизвестный драйвер NVIDIA: $1" ;;
+    esac
+}
+
+nvidia_driver_label() {
+    case "$NVIDIA_DRIVER_KIND" in
+        closed) printf '%s (закрытый)' "$NVIDIA_DRIVER_PKG" ;;
+        open) printf '%s (открытый)' "$NVIDIA_DRIVER_PKG" ;;
+        legacy) printf '%s (legacy %sxx)' "$NVIDIA_DRIVER_PKG" "$NVIDIA_LEGACY_SERIES" ;;
+        *) printf '%s' "$NVIDIA_DRIVER_PKG" ;;
+    esac
+}
 
 resolve_nvidia_driver() {
     [[ " ${GPU_PROFILES[*]} " == *" nvidia "* ]] || return 0
     local series choice answer
     series="$(detect_nvidia_series)"
+
     if [[ -n "$NVIDIA_DRIVER_OVERRIDE" ]]; then
         choice="$NVIDIA_DRIVER_OVERRIDE"
-    elif [[ "$series" != "unknown" ]]; then
-        case "$series" in
-            turing) choice="open" ;;
-            pascal|maxwell) choice="580" ;;
-            kepler) choice="470" ;;
-            legacy) choice="390" ;;
-        esac
     elif (( ASSUME_YES )); then
-        die "не удалось определить поколение NVIDIA; укажите DOTFILES_NVIDIA_DRIVER=open|580|470|390"
+        case "$series" in
+            turing|pascal|maxwell|kepler|legacy) choice="closed" ;;
+            *) die "не удалось определить поколение NVIDIA; укажите --nvidia closed|open|580|470|390" ;;
+        esac
     else
         _section "Драйвер NVIDIA"
-        info "Поколение GPU не определено"
-        _option 1 1 nvidia-open-dkms "Turing (RTX 20xx/GTX 16xx) и новее"
-        _option 2 1 nvidia-580xx-dkms "Maxwell / Pascal / Volta (AUR)"
-        _option 3 1 nvidia-470xx-dkms "Kepler (AUR)"
-        _option 4 1 nvidia-390xx-dkms "Fermi и старее (AUR)"
-        read -r -p "$(_prompt 'Драйвер [1]:')" answer || true
-        case "${answer:-1}" in
-            1|open) choice="open" ;; 2|580) choice="580" ;; 3|470) choice="470" ;; 4|390) choice="390" ;;
-            *) die "неизвестный вариант драйвера NVIDIA" ;;
+        case "$series" in
+            turing)
+                info "Поколение: Turing / RTX 20xx и новее"
+                _option 1 1 "Закрытый (nvidia-dkms)" "по умолчанию"
+                _option 2 1 "Открытый (nvidia-open-dkms)" "Turing+"
+                _option 3 1 "Другой legacy" "580 / 470 / 390"
+                read -r -p "$(_prompt 'Драйвер [1]:')" answer || true
+                case "${answer:-1}" in
+                    1|closed) choice="closed" ;;
+                    2|open) choice="open" ;;
+                    3|other|legacy) choice="$(prompt_nvidia_legacy)" ;;
+                    *) die "неизвестный вариант драйвера NVIDIA" ;;
+                esac ;;
+            pascal|maxwell)
+                info "Поколение: Maxwell / Pascal (9xx/10xx); новый закрытый не выпускается"
+                _option 1 1 "Закрытый legacy 580xx" "по умолчанию"
+                _option 2 1 "Другой legacy" "470 / 390"
+                read -r -p "$(_prompt 'Драйвер [1]:')" answer || true
+                case "${answer:-1}" in
+                    1|closed) choice="closed" ;;
+                    2|other|legacy) choice="$(prompt_nvidia_legacy)" ;;
+                    *) die "неизвестный вариант драйвера NVIDIA" ;;
+                esac ;;
+            kepler)
+                info "Поколение: Kepler; новый закрытый не выпускается"
+                _option 1 1 "Закрытый legacy 470xx" "по умолчанию"
+                _option 2 1 "Другой legacy" "580 / 390"
+                read -r -p "$(_prompt 'Драйвер [1]:')" answer || true
+                case "${answer:-1}" in
+                    1|closed) choice="closed" ;;
+                    2|other|legacy) choice="$(prompt_nvidia_legacy)" ;;
+                    *) die "неизвестный вариант драйвера NVIDIA" ;;
+                esac ;;
+            legacy)
+                info "Поколение: Fermi и старее; новый закрытый не выпускается"
+                _option 1 1 "Закрытый legacy 390xx" "по умолчанию"
+                _option 2 1 "Другой legacy" "580 / 470"
+                read -r -p "$(_prompt 'Драйвер [1]:')" answer || true
+                case "${answer:-1}" in
+                    1|closed) choice="closed" ;;
+                    2|other|legacy) choice="$(prompt_nvidia_legacy)" ;;
+                    *) die "неизвестный вариант драйвера NVIDIA" ;;
+                esac ;;
+            *)
+                info "Поколение GPU не определено"
+                _option 1 1 "Закрытый (nvidia-dkms)" "по умолчанию"
+                _option 2 1 "Открытый (nvidia-open-dkms)" "Turing+"
+                _option 3 1 "Другой legacy" "580 / 470 / 390"
+                read -r -p "$(_prompt 'Драйвер [1]:')" answer || true
+                case "${answer:-1}" in
+                    1|closed) choice="closed" ;;
+                    2|open) choice="open" ;;
+                    3|other|legacy) choice="$(prompt_nvidia_legacy)" ;;
+                    *) die "неизвестный вариант драйвера NVIDIA" ;;
+                esac ;;
         esac
     fi
-    case "$choice" in
-        open) NVIDIA_DRIVER_PKG="nvidia-open-dkms"; NVIDIA_DRIVER_AUR=0; NVIDIA_LEGACY_SERIES="" ;;
-        580) NVIDIA_DRIVER_PKG="nvidia-580xx-dkms"; NVIDIA_DRIVER_AUR=1; NVIDIA_LEGACY_SERIES="580" ;;
-        470) NVIDIA_DRIVER_PKG="nvidia-470xx-dkms"; NVIDIA_DRIVER_AUR=1; NVIDIA_LEGACY_SERIES="470" ;;
-        390) NVIDIA_DRIVER_PKG="nvidia-390xx-dkms"; NVIDIA_DRIVER_AUR=1; NVIDIA_LEGACY_SERIES="390" ;;
-        *) die "неизвестный драйвер NVIDIA: $choice" ;;
-    esac
+
+    # «Закрытый» означает проприетарный драйвер под конкретное поколение.
+    if [[ "$choice" == "closed" ]]; then
+        choice="$(nvidia_closed_choice "$series")"
+    fi
+    if [[ "$choice" == "open" ]]; then
+        case "$series" in
+            turing|unknown) ;;
+            *) die "открытый NVIDIA-драйвер поддерживается только на Turing (RTX 20xx/GTX 16xx) и новее" ;;
+        esac
+    fi
+    apply_nvidia_driver "$choice"
 }
 
 cpu_packages() {
@@ -1318,7 +1416,10 @@ configure_nvidia_system() {
     [[ " ${GPU_PROFILES[*]} " == *" nvidia "* ]] || return 0
     (( SKIP_PACKAGES )) && return 0
     local nvidia_opts="options nvidia_drm modeset=1"
-    [[ "$NVIDIA_DRIVER_PKG" == "nvidia-open-dkms" || "$NVIDIA_LEGACY_SERIES" == "580" ]] && nvidia_opts+=" fbdev=1"
+    case "$NVIDIA_DRIVER_KIND" in
+        open|closed) nvidia_opts+=" fbdev=1" ;;
+        legacy) [[ "$NVIDIA_LEGACY_SERIES" == "580" ]] && nvidia_opts+=" fbdev=1" ;;
+    esac
     if (( DRY_RUN )); then
         info "dry-run: записал бы /etc/modprobe.d/nvidia.conf ($nvidia_opts)"
         info "dry-run: добавил бы nvidia-модули в mkinitcpio и обновил initramfs"
@@ -1697,7 +1798,7 @@ print_plan() {
     _field "Окружение" "$(branch_status "$BRANCH")"
     _field "Профиль" "$PROFILE"
     _field "GPU" "${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
-    if [[ -n "$NVIDIA_DRIVER_PKG" ]]; then _field "NVIDIA" "$NVIDIA_DRIVER_PKG"; fi
+    if [[ -n "$NVIDIA_DRIVER_PKG" ]]; then _field "NVIDIA" "$(nvidia_driver_label)"; fi
     if (( SKIP_PACKAGES )); then
         _field "Пакеты" "установка пропущена (--skip-packages)"
     else
@@ -1758,6 +1859,7 @@ print_summary() {
     _field "$done_label" "${C_GREEN}$DONE${C_RESET} ${UI_SEP} Пропущено: ${C_YELLOW}$SKIPPED${C_RESET} ${UI_SEP} Ошибки: ${C_RED}$FAILED${C_RESET}"
     _field "Окружение" "$(branch_status "$BRANCH") ${UI_SEP} $PROFILE"
     _field "GPU" "${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
+    if [[ -n "$NVIDIA_DRIVER_PKG" ]]; then _field "NVIDIA" "$(nvidia_driver_label)"; fi
     if (( ! DRY_RUN )); then _field "Лог" "$LOG_FILE"; fi
     if (( NETWORK_MANAGER_CONFLICT )); then
         _field "Сеть" "NetworkManager включён, но найден iwd/systemd-networkd — проверьте конфликт"

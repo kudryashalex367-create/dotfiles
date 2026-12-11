@@ -32,9 +32,26 @@ DOTFILES_TEST_PCI="$FIX/nvidia-turing.tsv" DOTFILES_TEST_VIRT=0 detect_gpu
 NVIDIA_DRIVER_OVERRIDE=open resolve_nvidia_driver
 check_eq "nvidia turing -> open" "$NVIDIA_DRIVER_PKG/$NVIDIA_DRIVER_AUR" "nvidia-open-dkms/0"
 
+DOTFILES_TEST_PCI="$FIX/nvidia-turing.tsv" DOTFILES_TEST_VIRT=0 detect_gpu
+NVIDIA_DRIVER_OVERRIDE=closed resolve_nvidia_driver
+check_eq "nvidia turing -> closed" "$NVIDIA_DRIVER_PKG/$NVIDIA_DRIVER_AUR" "nvidia-dkms/0"
+
 DOTFILES_TEST_PCI="$FIX/nvidia-pascal.tsv" DOTFILES_TEST_VIRT=0 detect_gpu
 NVIDIA_DRIVER_OVERRIDE=580 resolve_nvidia_driver
 check_eq "nvidia pascal -> 580" "$NVIDIA_DRIVER_PKG/$NVIDIA_DRIVER_AUR" "nvidia-580xx-dkms/1"
+
+for pair in \
+    "nvidia-turing.tsv:nvidia-dkms/0" \
+    "nvidia-pascal.tsv:nvidia-580xx-dkms/1" \
+    "nvidia-maxwell.tsv:nvidia-580xx-dkms/1" \
+    "nvidia-kepler.tsv:nvidia-470xx-dkms/1" \
+    "nvidia-legacy.tsv:nvidia-390xx-dkms/1"; do
+    fixture="${pair%%:*}"
+    want="${pair#*:}"
+    DOTFILES_TEST_PCI="$FIX/$fixture" DOTFILES_TEST_VIRT=0 detect_gpu
+    NVIDIA_DRIVER_OVERRIDE="" ASSUME_YES=1 resolve_nvidia_driver
+    check_eq "nvidia default $fixture" "$NVIDIA_DRIVER_PKG/$NVIDIA_DRIVER_AUR" "$want"
+done
 
 DOTFILES_TEST_PCI="$FIX/qemu-virtio.tsv" DOTFILES_TEST_VIRT=1 detect_gpu
 check_eq "qemu venus/virtio" "$GPU_VIRTIO" "1"
