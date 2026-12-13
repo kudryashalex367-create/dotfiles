@@ -31,6 +31,7 @@ DONE=0
 SKIPPED=0
 FAILED=0
 PROCESSED=0
+STEP_RESULTS=()
 TOTAL_START=0
 STEP_START=0
 CURRENT_STEP=""
@@ -51,29 +52,44 @@ if [[ -t 1 && "${TERM:-dumb}" != "dumb" ]]; then
 fi
 if [[ "$UI_COLS" =~ ^[1-9][0-9]{0,3}$ ]]; then :; else UI_COLS=80; fi
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-    *UTF-8*|*utf8*|*UTF8*) (( UI_TTY )) && UI_UTF8=1 ;;
+    *UTF-8*|*utf8*|*UTF8*) (( UI_TTY )) && [[ "${TERM:-}" != linux ]] && UI_UTF8=1 ;;
 esac
 if (( UI_UTF8 )); then
-    UI_OK="✓"; UI_SKIP="↷"; UI_FAIL="✗"; UI_ARROW="›"; UI_SEP="·"
-    UI_BAR_FILLED="━"; UI_BAR_EMPTY="┄"; UI_RULE_CHAR="─"; UI_RAIL="│"
+    UI_STEP="◆"; UI_OK="✔"; UI_SKIP="↷"; UI_FAIL="✖"; UI_WARN="⚠"
+    UI_INFO="›"; UI_DRY="◇"; UI_ARROW="›"; UI_SEP="·"
+    UI_BAR_FILLED="━"; UI_BAR_EMPTY="─"; UI_RULE_CHAR="─"; UI_RAIL="│"
     UI_FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 else
-    UI_OK="OK"; UI_SKIP="--"; UI_FAIL="!!"; UI_ARROW=">"; UI_SEP="|"
+    UI_STEP="==>"; UI_OK="[ok]"; UI_SKIP="[--]"; UI_FAIL="[x]"; UI_WARN="[!]"
+    UI_INFO="-"; UI_DRY="[dry]"; UI_ARROW=">"; UI_SEP="|"
     UI_BAR_FILLED="#"; UI_BAR_EMPTY="-"; UI_RULE_CHAR="-"; UI_RAIL="|"
     UI_FRAMES=('|' / - '\')
 fi
 
 if (( UI_TTY )) && [[ -z "${NO_COLOR:-}" ]]; then
     C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
-    C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
-    C_BLUE=$'\033[94m'; C_CYAN=$'\033[96m'
-    if [[ "${TERM:-}" == *256color* || "${COLORTERM:-}" == truecolor ]]; then
-        C_BLUE=$'\033[38;5;33m'; C_CYAN=$'\033[38;5;45m'
-        C_GREEN=$'\033[38;5;84m'; C_YELLOW=$'\033[38;5;221m'; C_RED=$'\033[38;5;204m'
+    if [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* ]]; then
+        C_VIOLET=$'\033[38;2;149;127;184m'
+        C_BLUE=$'\033[38;2;126;156;216m'
+        C_GREEN=$'\033[38;2;152;187;108m'
+        C_YELLOW=$'\033[38;2;230;195;132m'
+        C_RED=$'\033[38;2;232;36;36m'
+        C_GREY=$'\033[38;2;114;113;105m'
+    elif [[ "${TERM:-}" == *256color* ]]; then
+        C_VIOLET=$'\033[38;5;140m'
+        C_BLUE=$'\033[38;5;110m'
+        C_GREEN=$'\033[38;5;149m'
+        C_YELLOW=$'\033[38;5;223m'
+        C_RED=$'\033[38;5;160m'
+        C_GREY=$'\033[38;5;243m'
+    else
+        C_VIOLET=$'\033[35m'; C_BLUE=$'\033[34m'; C_GREEN=$'\033[32m'
+        C_YELLOW=$'\033[33m'; C_RED=$'\033[31m'; C_GREY=$'\033[90m'
     fi
+    C_CYAN="$C_VIOLET"
 else
     C_RESET=""; C_BOLD=""; C_DIM=""; C_RED=""; C_GREEN=""; C_YELLOW=""
-    C_BLUE=""; C_CYAN=""
+    C_BLUE=""; C_CYAN=""; C_VIOLET=""; C_GREY=""
 fi
 
 usage() {
@@ -116,8 +132,8 @@ log() {
         printf '%s\n' "$plain" >> "$LOG_FILE" || true
     fi
 }
-info() { log "  ${C_BLUE}${UI_RAIL}${C_RESET} $*"; }
-warn() { log "  ${C_YELLOW}! Внимание${C_RESET} $*"; }
+info() { log "  ${C_GREY}${UI_INFO}${C_RESET} $*"; }
+warn() { log "  ${C_YELLOW}${UI_WARN} Внимание${C_RESET} $*"; }
 err() { log "  ${C_RED}${UI_FAIL} Ошибка${C_RESET} $*" >&2; }
 die() {
     if (( STEP_START > 0 )); then step_fail "$CURRENT_STEP" >&2; fi
@@ -151,7 +167,15 @@ _rule() {
     (( width > 58 )) && width=58
     (( width < 1 )) && width=1
     printf -v line '%*s' "$width" ''
-    log "  ${C_BLUE}${line// /$UI_RULE_CHAR}${C_RESET}"
+    log "  ${C_GREY}${line// /$UI_RULE_CHAR}${C_RESET}"
+}
+
+_banner_line() {
+    local color="$1" text="$2" pad blank
+    pad=$((35 - ${#text}))
+    (( pad < 0 )) && pad=0
+    printf -v blank '%*s' "$pad" ''
+    log "  ${C_VIOLET}${UI_RAIL}${C_RESET} ${color}${text}${C_RESET}${blank}${C_VIOLET}${UI_RAIL}${C_RESET}"
 }
 
 _banner() {
@@ -161,13 +185,14 @@ _banner() {
         if (( MONITOR_ONLY )); then mode="Мониторы ${UI_SEP} DRY RUN"; else mode="DRY RUN"; fi
     fi
     log ""
-    if (( UI_TTY && UI_COLS >= 44 )); then
-        _rule
-        log "  ${C_CYAN}    /\\    ${C_RESET}"
-        log "  ${C_CYAN}   /  \\   ${C_RESET} ${C_BOLD}Z E V 1 C E  /  D O T F I L E S${C_RESET}"
-        log "  ${C_BLUE}  / /\\ \\  ${C_RESET} ${C_DIM}Arch Linux ${UI_SEP} Wayland${C_RESET}"
-        log "  ${C_BLUE} /_/  \\_\\ ${C_RESET} ${C_YELLOW}${mode}${C_RESET}"
-        _rule
+    if (( UI_TTY && UI_UTF8 && UI_COLS >= 44 )); then
+        local top
+        printf -v top '%*s' 36 ''
+        log "  ${C_VIOLET}╭${top// /$UI_RULE_CHAR}╮${C_RESET}"
+        _banner_line "$C_BOLD"   "${UI_STEP}  zev1ce / dotfiles"
+        _banner_line "$C_GREY"   "   Arch Linux ${UI_SEP} Mango"
+        _banner_line "$C_YELLOW" "   $mode"
+        log "  ${C_VIOLET}╰${top// /$UI_RULE_CHAR}╯${C_RESET}"
     else
         log "  ${C_BOLD}zev1ce / dotfiles${C_RESET}"
         log "  Arch Linux ${UI_SEP} $mode"
@@ -176,7 +201,7 @@ _banner() {
 
 _section() {
     log ""
-    log "  ${C_CYAN}${UI_ARROW}${C_RESET} ${C_BOLD}$*${C_RESET}"
+    log "  ${C_VIOLET}${UI_STEP} ${C_BOLD}$*${C_RESET}"
     _rule
 }
 
@@ -186,7 +211,7 @@ _field() {
 
 _option() {
     local marker=" " color="$C_DIM" detail="${4:-}"
-    if [[ "$1" == "$2" ]]; then marker="$UI_ARROW"; color="$C_CYAN"; fi
+    if [[ "$1" == "$2" ]]; then marker="$UI_ARROW"; color="$C_VIOLET"; fi
     local title="  ${color}${marker} [$1]${C_RESET} ${C_BOLD}$3${C_RESET}"
     if [[ -n "$detail" ]] && (( ${#1} + ${#3} + ${#detail} + 10 >= UI_COLS )); then
         log "$title"
@@ -197,11 +222,28 @@ _option() {
 }
 
 _prompt() {
-    if [[ -t 2 && -n "$C_CYAN" ]]; then
-        printf '  %s%s%s %s ' "$C_CYAN" "$UI_ARROW" "$C_RESET" "$1"
+    if [[ -t 2 && -n "$C_VIOLET" ]]; then
+        printf '  %s%s%s %s ' "$C_VIOLET" "$UI_ARROW" "$C_RESET" "$1"
     else
         printf '  %s %s ' "$UI_ARROW" "$1"
     fi
+}
+
+_confirm() {
+    local question="$1" default="${2:-y}" answer
+    if [[ -t 0 && -t 1 && -z "${NO_TUI:-}" ]] && command -v gum >/dev/null 2>&1; then
+        if [[ "$default" == "y" ]]; then
+            gum confirm --affirmative "Да" --negative "Нет" "$question" && return 0
+        else
+            gum confirm --default=false --affirmative "Да" --negative "Нет" "$question" && return 0
+        fi
+        return 1
+    fi
+    read -r -p "$(_prompt "$question [Y/n]: ")" answer || true
+    case "${answer:-$default}" in
+        y|Y|yes|YES) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 _spinner() {
@@ -212,7 +254,7 @@ _spinner() {
         text="$label"
         if (( ${#label} > budget )); then text="${label:0:budget-3}..."; fi
         printf '\r\033[K  %s%s%s %s %s%s%s' \
-            "$C_CYAN" "${UI_FRAMES[i % ${#UI_FRAMES[@]}]}" "$C_RESET" "$text" \
+            "$C_VIOLET" "${UI_FRAMES[i % ${#UI_FRAMES[@]}]}" "$C_RESET" "$text" \
             "$C_DIM" "$elapsed" "$C_RESET" >&2
         i=$((i + 1))
         sleep 0.1
@@ -224,10 +266,8 @@ step() {
     STEP=$((STEP + 1))
     CURRENT_STEP="$*"
     STEP_START=$(_now)
-    local index
-    printf -v index '%02d/%02d' "$STEP" "$TOTAL_STEPS"
     log ""
-    log "  ${C_BLUE}[$index]${C_RESET} ${C_BOLD}$*${C_RESET}"
+    log "  ${C_VIOLET}${UI_STEP} ${C_BOLD}$*${C_RESET}  ${C_GREY}${STEP}/${TOTAL_STEPS}${C_RESET}"
 }
 
 _progress() {
@@ -239,27 +279,31 @@ _progress() {
     filled=$((pct * bar_width / 100)); empty=$((bar_width - filled))
     printf -v filled_bar '%*s' "$filled" ''
     printf -v empty_bar '%*s' "$empty" ''
-    printf '  %s%s%s%s%s %3d%%\n' "$C_CYAN" "${filled_bar// /$UI_BAR_FILLED}" \
+    printf '  %s%s%s%s%s %3d%%\n' "$C_VIOLET" "${filled_bar// /$UI_BAR_FILLED}" \
         "$C_DIM" "${empty_bar// /$UI_BAR_EMPTY}" "$C_RESET" "$pct"
 }
 
 _step_result() {
+    local color="$1" icon="$2" text="$3" status="${4:-ok}" name el
+    name="${CURRENT_STEP:-$text}"
+    el="$(_elapsed_since "$STEP_START")"
+    STEP_RESULTS+=("$status|$name|$el")
     PROCESSED=$((PROCESSED + 1))
-    log "  ${1}$2${C_RESET} $3 ${C_DIM}${UI_SEP} $(_elapsed_since "$STEP_START")${C_RESET}"
+    log "  ${color}${icon}${C_RESET} $text ${C_DIM}${UI_SEP} ${el}${C_RESET}"
     STEP_START=0
     _progress
 }
 step_done() {
     DONE=$((DONE + 1))
-    _step_result "$C_GREEN" "$UI_OK" "$*"
+    _step_result "$C_GREEN" "$UI_OK" "$*" ok
 }
 step_skip() {
     SKIPPED=$((SKIPPED + 1))
-    _step_result "$C_YELLOW" "$UI_SKIP" "$*"
+    _step_result "$C_YELLOW" "$UI_SKIP" "$*" skip
 }
 step_fail() {
     FAILED=$((FAILED + 1))
-    _step_result "$C_RED" "$UI_FAIL" "$*"
+    _step_result "$C_RED" "$UI_FAIL" "$*" fail
 }
 
 _command() {
@@ -1923,25 +1967,36 @@ print_plan() {
     _field "Списки пакетов" "в логе"
 
     if (( ! ASSUME_YES )); then
-        local answer
         log ""
-        read -r -p "$(_prompt 'Выполнить установку? [Y/n]:')" answer || true
-        case "${answer:-y}" in
-            y|Y|yes|YES|"") ;;
-            *) info "отменено"; exit 0 ;;
-        esac
+        if ! _confirm "Выполнить установку?" y; then
+            info "отменено"
+            exit 0
+        fi
     fi
 }
 
 print_summary() {
     if (( DRY_RUN )); then
         _section "DRY RUN завершён"
-        _field "Режим" "изменения не вносились"
     elif (( FAILED > 0 )); then
         _section "Завершено с ошибками"
     else
-        _section "${C_GREEN}${UI_OK}${C_RESET} ${C_BOLD}Готово"
+        _section "${C_GREEN}Готово${C_RESET}"
     fi
+    if ((${#STEP_RESULTS[@]})); then
+        local entry status name sec icon color
+        for entry in "${STEP_RESULTS[@]}"; do
+            IFS='|' read -r status name sec <<<"$entry"
+            case "$status" in
+                ok)   icon="$UI_OK";   color="$C_GREEN" ;;
+                skip) icon="$UI_SKIP"; color="$C_YELLOW" ;;
+                *)    icon="$UI_FAIL"; color="$C_RED" ;;
+            esac
+            log "  ${color}${icon}${C_RESET} ${name} ${C_DIM}${UI_SEP} ${sec}${C_RESET}"
+        done
+        _rule
+    fi
+    if (( DRY_RUN )); then _field "Режим" "изменения не вносились"; fi
     local done_label="Выполнено"
     if (( DRY_RUN )); then done_label="Запланировано"; fi
     _field "Время" "$(_elapsed_since "$TOTAL_START")"
