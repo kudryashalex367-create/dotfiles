@@ -1076,9 +1076,10 @@ ensure_worktree() {
 cleanup_env() {
     local old_dir="$1" old_pkgs="$2"
     [[ -n "$old_dir" ]] || return 0
-    if [[ -x "$old_dir/install.sh" && -n "$old_pkgs" && "$old_pkgs" != "(niri tree)" ]]; then
+    if [[ -d "$old_dir" && -n "$old_pkgs" && "$old_pkgs" != "(niri tree)" ]] \
+       && command -v stow >/dev/null 2>&1; then
         # shellcheck disable=SC2086
-        run "$old_dir/install.sh" --unstow --dir "$old_dir" --target "$HOME" $old_pkgs || true
+        stow_deploy unstow "$old_dir" "$HOME" "$BACKUP_ROOT" $old_pkgs || true
     fi
     (( DRY_RUN )) && return 0
     while IFS= read -r -d '' link; do
@@ -1116,6 +1117,84 @@ safe_link() {
     fi
 }
 
+stow_backup_conflict() {
+    local source="$1" rel="$2" target="$3" bk="$4"
+    local dst="$target/$rel"
+    [[ -e "$dst" || -L "$dst" ]] || return 0
+
+    if [[ -L "$dst" ]]; then
+        local dest_real source_real
+        dest_real="$(readlink -f "$dst" 2>/dev/null || true)"
+        source_real="$(readlink -f "$source" 2>/dev/null || true)"
+        [[ -n "$dest_real" && "$dest_real" == "$source_real" ]] && return 0
+    fi
+
+    if (( DRY_RUN )); then
+        log "${C_YELLOW}dry-run:${C_RESET} резервная копия $dst -> $bk/$rel"
+        return 0
+    fi
+
+    mkdir -p "$bk/$(dirname "$rel")"
+    mv "$dst" "$bk/$rel"
+    STOW_BACKED_UP=1
+}
+
+stow_deploy() {
+    local mode="$1" dir="$2" target="$3" backup_root="$4"; shift 4
+    local -a pkgs=("$@")
+    command -v stow >/dev/null 2>&1 || die "GNU Stow не установлен (пакет stow)"
+    [[ -d "$dir" ]] || die "каталог не найден: $dir"
+    [[ -d "$target" ]] || die "целевой каталог не найден: $target"
+
+    if ((${#pkgs[@]} == 0)); then
+        mapfile -t pkgs < <(find "$dir" -maxdepth 1 -mindepth 1 -type d ! -name '.*' ! -name 'installer' -printf '%f\n' | sort)
+    fi
+
+    local bk="$backup_root/stow-$(date +%F_%H%M%S)"
+    local -a stow_args=(--no-folding -d "$dir" -t "$target")
+    local p rel dirpath f
+    STOW_BACKED_UP=0
+
+    for p in "${pkgs[@]}"; do
+        [[ -d "$dir/$p" ]] || continue
+
+        if [[ "$mode" == "unstow" ]]; then
+            if (( DRY_RUN )); then
+                stow -n -v "${stow_args[@]}" -D "$p"
+            else
+                run stow "${stow_args[@]}" -D "$p" || warn "не удалось удалить ссылки пакета $p"
+            fi
+            continue
+        fi
+
+        while IFS= read -r -d '' dirpath; do
+            rel="${dirpath#"$dir/$p"/}"
+            [[ "$rel" == "$dirpath" || -z "$rel" ]] && continue
+            if [[ -L "$target/$rel" ]]; then
+                stow_backup_conflict "$dirpath" "$rel" "$target" "$bk"
+            fi
+        done < <(find "$dir/$p" -mindepth 1 -type d -print0)
+
+        while IFS= read -r -d '' f; do
+            rel="${f#"$dir/$p"/}"
+            stow_backup_conflict "$f" "$rel" "$target" "$bk"
+        done < <(find "$dir/$p" -type f -print0)
+
+        if (( DRY_RUN )); then
+            stow -n -v "${stow_args[@]}" -R "$p"
+        else
+            run stow "${stow_args[@]}" -R "$p" || {
+                (( STOW_BACKED_UP )) && err "конфликты сохранены в $bk"
+                die "Stow не смог развернуть пакет $p"
+            }
+        fi
+    done
+
+    if (( STOW_BACKED_UP )); then
+        info "резервные копии конфликтов: $bk"
+    fi
+}
+
 deploy_niri() {
     local src rel
     while IFS= read -r -d '' src; do
@@ -1142,13 +1221,12 @@ deploy_branch() {
     fi
     local -a pkgs
     read -r -a pkgs <<< "$(branch_stow_packages)"
-    if (( DRY_RUN )) && [[ ! -x "$ENV_DIR/install.sh" ]]; then
+    if (( DRY_RUN )) && [[ ! -d "$ENV_DIR" ]]; then
         info "dry-run: worktree $BRANCH ещё не создан, развёртывание пропущено"
         info "dry-run: пакеты: ${pkgs[*]}"
         return 0
     fi
-    export DOTFILES_DRY_RUN="$DRY_RUN"
-    run "$ENV_DIR/install.sh" --dir "$ENV_DIR" --target "$HOME" --backup-root "$BACKUP_ROOT" "${pkgs[@]}" \
+    stow_deploy deploy "$ENV_DIR" "$HOME" "$BACKUP_ROOT" "${pkgs[@]}" \
         || die "не удалось развернуть конфиги через Stow"
     if [[ "$BRANCH" == "hyprland" ]]; then
         local svc="$ENV_DIR/.config/systemd/user/audio-combine.service"
