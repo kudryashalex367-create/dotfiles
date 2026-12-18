@@ -16,12 +16,17 @@ notify_once() {
 
 run_palette() {
     local wall="$1"
-    if setsid -w nice -n 10 ionice -c 3 "$HOME/.local/bin/wall-colors" --colors-only "$wall" >/dev/null 2>&1; then
+    local -a cmd=(setsid -w nice -n 19 ionice -c 3)
+    if command -v chrt >/dev/null 2>&1 && chrt -b 0 true 2>/dev/null; then
+        cmd=(setsid -w chrt -b 0 nice -n 19 ionice -c 3)
+    fi
+    if "${cmd[@]}" "$HOME/.local/bin/wall-colors" --colors-only "$wall" >/dev/null 2>&1; then
         notify_once "(◕‿◕) Обои обновлены" "$(basename "$wall")" normal 2500
+        printf '%s\n' "$wall" > "$PALETTE_DONE" 2>/dev/null || true
     else
         notify_once "(>_<) matugen" "matugen не смог перекрасить (проверь ~/.config/matugen)" low 5000
+        rm -f "$PALETTE_DONE" 2>/dev/null || true
     fi
-    printf '%s\n' "$wall" > "$PALETTE_DONE" 2>/dev/null || true
 }
 
 # Дебаунс: при серии быстрых запусков воркер ждёт, пока путь в pending

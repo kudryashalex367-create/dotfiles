@@ -2,6 +2,56 @@
 
 WALL_DIR="$HOME/wallpapers"
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
+PALETTE_PENDING="$STATE_DIR/palette-pending"
+PALETTE_DONE="$STATE_DIR/palette-done"
+PALETTE_LOCK="$STATE_DIR/palette-runner.lock"
+
+run_palette() {
+    local wall="$1"
+    local -a cmd=(setsid -w nice -n 19 ionice -c 3)
+    if command -v chrt >/dev/null 2>&1 && chrt -b 0 true 2>/dev/null; then
+        cmd=(setsid -w chrt -b 0 nice -n 19 ionice -c 3)
+    fi
+    if "${cmd[@]}" "$HOME/.local/bin/wall-colors" --colors-only "$wall" >/dev/null 2>&1; then
+        notify-send -a "Обои" "(◕‿◕) Обои обновлены" "$(basename "$wall")" 2>/dev/null || true
+        printf '%s\n' "$wall" > "$PALETTE_DONE" 2>/dev/null || true
+    else
+        notify-send -u low -a "Обои" "(>_<) matugen" "matugen не смог перекрасить" 2>/dev/null || true
+        rm -f "$PALETTE_DONE" 2>/dev/null || true
+    fi
+}
+
+# Тот же latest-wins воркер, что в wall-random: серия быстрых выборов
+# считает палитру один раз, по последним обоям.
+schedule_palette() {
+    local wall="$1" cur prev
+    printf '%s\n' "$wall" > "$PALETTE_PENDING" 2>/dev/null || true
+
+    if ! command -v flock >/dev/null 2>&1; then
+        ( sleep 0.9; run_palette "$wall" ) &
+        return 0
+    fi
+
+    (
+        exec 9>"$PALETTE_LOCK"
+        flock -x 9
+
+        cur="$(cat "$PALETTE_PENDING" 2>/dev/null || true)"
+        [[ -n "$cur" ]] || exit 0
+        [[ -r "$PALETTE_DONE" && "$(<"$PALETTE_DONE")" == "$cur" ]] && exit 0
+
+        prev="$cur"
+        while :; do
+            sleep 0.9
+            cur="$(cat "$PALETTE_PENDING" 2>/dev/null || true)"
+            [[ -n "$cur" ]] || exit 0
+            [[ "$cur" == "$prev" ]] && break
+            prev="$cur"
+        done
+
+        run_palette "$cur"
+    ) &
+}
 
 detect_max_hz() {
     local hz=""
@@ -51,10 +101,6 @@ awww img "$FULL_PATH" --transition-type wipe --transition-step 90 \
 mkdir -p "$STATE_DIR"
 printf '%s\n' "$FULL_PATH" > "$STATE_DIR/last_awww" 2>/dev/null || true
 
-# Палитра считается в фоне с низким приоритетом, чтобы не дёргать анимацию обоев
-(
-    sleep 0.9
-    setsid -w nice -n 10 ionice -c 3 "$HOME/.local/bin/wall-colors" --colors-only "$FULL_PATH" >/dev/null 2>&1 || \
-        notify-send -u low -a "Обои" "(>_<) matugen" "matugen не смог перекрасить"
-    notify-send -a "Обои" "(◕‿◕) Обои обновлены" "$SELECTED"
-) &
+# Палитра считается в фоне с низким приоритетом, чтобы не дёргать анимацию
+# обоев; повторные выборы подряд схлопываются в один запуск matugen.
+schedule_palette "$FULL_PATH"
