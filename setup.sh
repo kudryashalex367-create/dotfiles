@@ -8,7 +8,6 @@ REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$REPO_DIR/installer/lib/ui.sh"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-installer"
 STATE_FILE="$STATE_DIR/state.env"
-WORKTREE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/dotfiles-worktrees"
 BACKUP_ROOT="${DOTFILES_BACKUP_ROOT:-$HOME/dotfiles-backup}"
 WALLPAPERS_DIR="$HOME/wallpapers"
 WALLPAPERS_MANIFEST="$REPO_DIR/installer/wallpapers.manifest"
@@ -22,7 +21,7 @@ REMOVE_GNOME=0
 ASSUME_YES=0
 VERBOSE=0
 PROFILE=""
-BRANCH=""
+BRANCH="main"
 GPU_OVERRIDE=""
 NVIDIA_DRIVER_OVERRIDE="${DOTFILES_NVIDIA_DRIVER:-}"
 DOTFILES_LANG="${DOTFILES_LANG:-}"
@@ -77,18 +76,11 @@ usage() {
   --lang en|ru            язык интерфейса и шрифт (ru — с кириллицей)
   --cachy                 подключить репозитории CachyOS, ядро и настройки
   --profile minimal|full  профиль пакетов
-  --branch main|niri|hyprland
-                          конфигурация окружения
   --monitor-only          только настроить мониторы (из графической сессии)
   --wallpapers-only       только скачать или обновить обои
   --remove-gnome          снести необязательные компоненты GNOME (оставить Nautilus) и включить SDDM
   --yes                   не задавать вопросов, использовать значения по умолчанию
   --verbose, -v           показывать полный вывод команд
-
-Конфигурации:
-  main       — MangoWC, актуальная и рекомендуемая
-  niri       — Niri, legacy-конфигурация репозитория
-  hyprland   — Hyprland, legacy-конфигурация репозитория
 EOF
 }
 
@@ -270,21 +262,12 @@ parse_args() {
             --lang) [[ -n "${2:-}" ]] || die "для --lang нужно значение"; DOTFILES_LANG="$2"; shift 2 ;;
             --cachy) CACHY=1; shift ;;
             --profile) [[ -n "${2:-}" ]] || die "для --profile нужно значение"; PROFILE="$2"; shift 2 ;;
-            --branch) [[ -n "${2:-}" ]] || die "для --branch нужно значение"; BRANCH="$2"; shift 2 ;;
             *) die "неизвестная опция: $1 (см. --help)" ;;
         esac
     done
 
     if [[ -n "$PROFILE" && "$PROFILE" != "minimal" && "$PROFILE" != "full" ]]; then
         die "--profile: ожидается minimal или full"
-    fi
-    if [[ -n "$BRANCH" ]]; then
-        case "$BRANCH" in
-            main|mango|mangowc) BRANCH="main" ;;
-            niri) BRANCH="niri" ;;
-            hyprland) BRANCH="hyprland" ;;
-            *) die "--branch: поддерживаются main, niri, hyprland" ;;
-        esac
     fi
     if [[ -n "$GPU_OVERRIDE" ]]; then
         local g
@@ -396,7 +379,6 @@ save_state() {
     local gpu_csv
     gpu_csv="$(IFS=,; echo "${GPU_PROFILES[*]}")"
     cat > "$STATE_FILE" <<EOF
-STATE_BRANCH='$BRANCH'
 STATE_ENV_DIR='$ENV_DIR'
 STATE_PROFILE='$PROFILE'
 STATE_GPU='$gpu_csv'
@@ -409,34 +391,7 @@ EOF
 }
 
 branch_status() {
-    case "$1" in
-        main) echo "MangoWC (main)" ;;
-        niri) echo "Niri (legacy)" ;;
-        hyprland) echo "Hyprland (legacy)" ;;
-        *) echo "$1" ;;
-    esac
-}
-
-choose_branch() {
-    [[ -n "$BRANCH" ]] && return 0
-    if [[ -n "${STATE_BRANCH:-}" && "$ASSUME_YES" -eq 1 ]]; then BRANCH="$STATE_BRANCH"; return 0; fi
-    if (( ASSUME_YES )); then BRANCH="main"; return 0; fi
-
-    local default_choice="1" answer
-    [[ "${STATE_BRANCH:-}" == "niri" ]] && default_choice="2"
-    [[ "${STATE_BRANCH:-}" == "hyprland" ]] && default_choice="3"
-    _section "Выбор окружения"
-    _option 1 "$default_choice" MangoWC "рекомендуется"
-    _option 2 "$default_choice" Niri "legacy"
-    _option 3 "$default_choice" Hyprland "legacy"
-    read -r -p "$(_prompt "Окружение [$default_choice]:")" answer || true
-    answer="${answer:-$default_choice}"
-    case "$answer" in
-        1|main|mango|mangowc) BRANCH="main" ;;
-        2|niri) BRANCH="niri" ;;
-        3|hyprland) BRANCH="hyprland" ;;
-        *) die "неизвестная конфигурация: $answer" ;;
-    esac
+    echo "MangoWC (main)"
 }
 
 choose_profile() {
@@ -892,11 +847,7 @@ EOF
 }
 
 branch_packages() {
-    case "$BRANCH" in
-        main) echo mangowm; echo xdg-desktop-portal-wlr; echo hypridle; echo hyprlock ;;
-        niri) echo niri; echo xwayland-satellite; echo xdg-desktop-portal-gnome; echo hyprlock ;;
-        hyprland) echo hyprland; echo xdg-desktop-portal-hyprland; echo hypridle; echo hyprlock ;;
-    esac
+    echo mangowm; echo xdg-desktop-portal-wlr; echo hypridle; echo hyprlock
 }
 
 gpu_official_packages() {
@@ -1247,35 +1198,13 @@ install_aur() {
 }
 
 ensure_worktree() {
-    if [[ "$BRANCH" == "main" ]]; then ENV_DIR="$REPO_DIR"; return 0; fi
-    ENV_DIR="$WORKTREE_ROOT/$BRANCH"
-    local listed existing
-    listed="$(git -C "$REPO_DIR" worktree list --porcelain 2>/dev/null || true)"
-    if printf '%s\n' "$listed" | awk -v p="worktree $ENV_DIR" '$0==p {f=1} END{exit(f?0:1)}'; then return 0; fi
-    [[ -e "$ENV_DIR/.git" ]] && return 0
-
-    existing="$(printf '%s\n' "$listed" | awk -v b="branch refs/heads/$BRANCH" '
-        $1=="worktree" { p=$2 }
-        $0==b { print p; exit }
-    ')"
-    if [[ -n "$existing" && -d "$existing" ]]; then ENV_DIR="$existing"; return 0; fi
-
-    if (( DRY_RUN )); then info "dry-run: git worktree add $ENV_DIR $BRANCH"; return 0; fi
-    mkdir -p "$WORKTREE_ROOT"
-    if git -C "$REPO_DIR" rev-parse --verify "refs/heads/$BRANCH" >/dev/null 2>&1; then
-        run git -C "$REPO_DIR" worktree add "$ENV_DIR" "$BRANCH"
-    elif git -C "$REPO_DIR" rev-parse --verify "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
-        run git -C "$REPO_DIR" worktree add -b "$BRANCH" "$ENV_DIR" "origin/$BRANCH"
-    else
-        die "ветка $BRANCH не найдена; выполните git fetch origin"
-    fi
-    [[ -d "$ENV_DIR" ]] || die "worktree не создан: $ENV_DIR"
+    ENV_DIR="$REPO_DIR"
 }
 
 cleanup_env() {
     local old_dir="$1" old_pkgs="$2"
     [[ -n "$old_dir" ]] || return 0
-    if [[ -d "$old_dir" && -n "$old_pkgs" && "$old_pkgs" != "(niri tree)" ]] \
+    if [[ -d "$old_dir" && -n "$old_pkgs" && "$old_pkgs" != *"("* ]] \
        && command -v stow >/dev/null 2>&1; then
         # shellcheck disable=SC2086
         stow_deploy unstow "$old_dir" "$HOME" "$BACKUP_ROOT" $old_pkgs || true
@@ -1288,10 +1217,7 @@ cleanup_env() {
 }
 
 branch_stow_packages() {
-    case "$BRANCH" in
-        main) echo "bin mango hypr kitty fuzzel mako matugen starship zsh systemd ai pkglists pipewire" ;;
-        hyprland) echo "hypr bin kitty fuzzel mako matugen starship zsh ai pipewire pkglists" ;;
-    esac
+    echo "bin mango hypr kitty fuzzel mako matugen starship zsh systemd ai pkglists pipewire"
 }
 
 safe_link() {
@@ -1394,43 +1320,19 @@ stow_deploy() {
     fi
 }
 
-deploy_niri() {
-    local src rel
-    while IFS= read -r -d '' src; do
-        rel="${src#"$ENV_DIR"/}"
-        case "$rel" in README.md|LICENSE|.aiderCode.md) continue ;; esac
-        safe_link "$src" "$HOME/$rel"
-    done < <(find "$ENV_DIR/.config" "$ENV_DIR/.local" -type f -print0 2>/dev/null)
-    for rel in .zshrc .p10k.zsh; do
-        [[ -f "$ENV_DIR/$rel" ]] && safe_link "$ENV_DIR/$rel" "$HOME/$rel"
-    done
-}
-
 deploy_branch() {
     if [[ -n "$DEPLOYED_ENV_DIR" && "$DEPLOYED_ENV_DIR" != "$ENV_DIR" ]]; then
         cleanup_env "$DEPLOYED_ENV_DIR" "$DEPLOYED_PACKAGES"
     fi
-    if [[ "$BRANCH" == "niri" ]]; then
-        if (( DRY_RUN )) && [[ ! -d "$ENV_DIR/.config" ]]; then
-            info "dry-run: worktree niri ещё не создан, развёртывание пропущено"; return 0
-        fi
-        deploy_niri
-        DEPLOYED_ENV_DIR="$ENV_DIR"; DEPLOYED_PACKAGES="(niri tree)"
-        return 0
-    fi
     local -a pkgs
     read -r -a pkgs <<< "$(branch_stow_packages)"
     if (( DRY_RUN )) && [[ ! -d "$ENV_DIR" ]]; then
-        info "dry-run: worktree $BRANCH ещё не создан, развёртывание пропущено"
+        info "dry-run: развёртывание пропущено"
         info "dry-run: пакеты: ${pkgs[*]}"
         return 0
     fi
     stow_deploy deploy "$ENV_DIR" "$HOME" "$BACKUP_ROOT" "${pkgs[@]}" \
         || die "не удалось развернуть конфиги через Stow"
-    if [[ "$BRANCH" == "hyprland" ]]; then
-        local svc="$ENV_DIR/.config/systemd/user/audio-combine.service"
-        [[ -f "$svc" ]] && safe_link "$svc" "$HOME/.config/systemd/user/audio-combine.service"
-    fi
     DEPLOYED_ENV_DIR="$ENV_DIR"; DEPLOYED_PACKAGES="${pkgs[*]}"
 }
 
@@ -1482,31 +1384,7 @@ gpu_env_pairs() {
     esac
 }
 
-fix_legacy_paths() {
-    [[ -n "$ENV_DIR" && -d "$ENV_DIR" ]] || return 0
-    local -a files=()
-    if [[ "$BRANCH" == "niri" ]]; then
-        files=(
-            "$ENV_DIR/.config/hypr/hyprlock.conf"
-            "$ENV_DIR/.config/matugen/templates/hyprlock.conf"
-        )
-    fi
-    local f
-    for f in "${files[@]}"; do
-        [[ -f "$f" ]] || continue
-        grep -q '/home/[^/]*/' "$f" || continue
-        if (( DRY_RUN )); then
-            info "dry-run: убрал бы абсолютные пути в $f"
-            continue
-        fi
-        mkdir -p "$BACKUP_SESSION/$(dirname "${f#"$HOME"/}")" 2>/dev/null || true
-        cp -a "$f" "$BACKUP_SESSION/${f#"$HOME"/}" 2>/dev/null || true
-        sed -i 's#/home/[^/]*/#~/#' "$f"
-    done
-}
-
 check_repo_configs() {
-    [[ "$BRANCH" == "main" ]] || return 0
     local cfg="$ENV_DIR/mango/.config/mango/config.conf"
     require_line "$cfg" "source_optional=~/.config/mango/gpu.conf"
     require_line "$cfg" "source_optional=~/.config/mango/monitors.conf"
@@ -1537,7 +1415,6 @@ apply_language_configs() {
 }
 
 prepare_env_configs() {
-    fix_legacy_paths
     local pair var val
     local -a pairs=()
     mapfile -t pairs < <(gpu_env_pairs)
@@ -1552,75 +1429,6 @@ prepare_env_configs() {
             [[ -n "$var" ]] && body+=$'\n'"env=$var,$val"
         done
         write_managed_file "$HOME/.config/mango/gpu.conf" "$body"
-    elif [[ "$BRANCH" == "hyprland" ]]; then
-        local lua="$ENV_DIR/hypr/.config/hypr/hyprland.lua"
-        if [[ -f "$lua" ]] && ! grep -q 'dotfiles-installer: local overrides' "$lua"; then
-            if (( DRY_RUN )); then
-                info "dry-run: добавил бы загрузку gpu.lua и monitors.local.lua в $lua"
-            else
-                cat >> "$lua" <<'LUA'
-
--- dotfiles-installer: local overrides
-local function load_optional(path)
-    local f = io.open(path, "r")
-    if f then
-        f:close()
-        dofile(path)
-    end
-end
-load_optional(dir .. "/gpu.lua")
-load_optional(dir .. "/monitors.local.lua")
-LUA
-            fi
-        fi
-        local body="-- Сгенерировано setup.sh. Правьте не этот файл, а профиль GPU."
-        for pair in "${pairs[@]}"; do
-            IFS=$'\t' read -r var val <<< "$pair"
-            [[ -n "$var" ]] && body+=$'\n'"hl.env(\"$var\", \"$val\")"
-        done
-        write_managed_file "$HOME/.config/hypr/gpu.lua" "$body"
-    elif [[ "$BRANCH" == "niri" ]]; then
-        local cfg="$ENV_DIR/.config/niri/config.kdl"
-        if [[ -f "$cfg" ]]; then
-            if ! grep -q 'include "monitors.kdl"' "$cfg"; then
-                if (( DRY_RUN )); then
-                    info "dry-run: добавил бы include \"monitors.kdl\" в $cfg"
-                else
-                    local tmp
-                    tmp="$(mktemp)"
-                    { printf '%s\n\n' 'include "monitors.kdl"'; cat "$cfg"; } > "$tmp"
-                    mv "$tmp" "$cfg"
-                fi
-            fi
-            if [[ ! -f "$HOME/.config/niri/monitors.kdl" ]]; then
-                write_managed_file "$HOME/.config/niri/monitors.kdl" "# Сгенерировано setup.sh. Настройка мониторов появится после --monitor-only."
-            fi
-            if (( DRY_RUN )); then
-                info "dry-run: обновил бы GPU-окружение в $cfg"
-            else
-                local gpu_lines="" tmp
-                for pair in "${pairs[@]}"; do
-                    IFS=$'\t' read -r var val <<< "$pair"
-                    [[ -n "$var" ]] && gpu_lines+="${var} \"${val}\""$'\n' 
-                done
-                tmp="$(mktemp)"
-                awk -v lines="$gpu_lines" '
-                    BEGIN { in_env=0; in_block=0; inserted=0 }
-                    /dotfiles-installer:gpu/ { in_block = !in_block; next }
-                    in_block { next }
-                    /^environment[[:space:]]*\{/ { in_env=1; print; next }
-                    in_env && /^\}/ && !inserted {
-                        print "    // dotfiles-installer:gpu"
-                        n=split(lines, a, "\n")
-                        for (i=1; i<=n; i++) if (a[i] != "") print "    " a[i]
-                        print "    // dotfiles-installer:gpu"
-                        inserted=1; in_env=0; print; next
-                    }
-                    { print }
-                ' "$cfg" > "$tmp"
-                mv "$tmp" "$cfg"
-            fi
-        fi
     fi
 
     local env_body="# Сгенерировано setup.sh."
@@ -1688,28 +1496,6 @@ configure_nvidia_system() {
 
 read_monitors() {
     if [[ -n "${DOTFILES_TEST_DISPLAYS:-}" ]]; then cat "$DOTFILES_TEST_DISPLAYS"; return 0; fi
-    if command -v hyprctl >/dev/null 2>&1 && hyprctl monitors all -j >/dev/null 2>&1; then
-        hyprctl monitors all -j 2>/dev/null | jq -r '
-            .[] | .name as $n |
-            (if ((.availableModes // []) | length) > 0
-             then (.availableModes[] | gsub("Hz"; ""))
-             else ((.width|tostring) + "x" + (.height|tostring) + "@" + ((.refreshRate|tostring)))
-             end) as $m |
-            [$n, $m, (if .focused then "current" else "" end)] | @tsv
-        ' 2>/dev/null
-        return 0
-    fi
-    if command -v niri >/dev/null 2>&1 && niri msg -j outputs >/dev/null 2>&1; then
-        niri msg -j outputs 2>/dev/null | jq -r '
-            to_entries[] | .key as $n | .value as $o |
-            ($o.modes // []) | to_entries[] | .key as $i | .value |
-            [$n,
-             ((.width|tostring) + "x" + (.height|tostring) + "@" +
-              (((.refresh_rate // 0) / (if (.refresh_rate // 0) > 1000 then 1000 else 1 end))|tostring)),
-             (if ($o.current_mode == $i) then "current" else "" end)] | @tsv
-        ' 2>/dev/null
-        return 0
-    fi
     if command -v wlr-randr >/dev/null 2>&1; then
         wlr-randr --json 2>/dev/null | jq -r '
             .[] | .name as $n | .modes[] |
@@ -1750,7 +1536,7 @@ read_monitors() {
 }
 
 graphical_session_available() {
-    [[ -n "${WAYLAND_DISPLAY:-}${HYPRLAND_INSTANCE_SIGNATURE:-}${NIRI_SOCKET:-}" ]]
+    [[ -n "${WAYLAND_DISPLAY:-}" ]]
 }
 
 configure_monitors() {
@@ -1843,18 +1629,6 @@ configure_monitors() {
             body+=$'\n'"monitor_rule=name:^${mon_names[$idx]}$,width:${mon_w[$idx]},height:${mon_h[$idx]},refresh:${rr%%.*},x:${mon_x[$idx]},y:0,scale:1,vrr:0"
         done
         write_managed_file "$HOME/.config/mango/monitors.conf" "$body"
-    elif [[ "$BRANCH" == "niri" ]]; then
-        body="# Сгенерировано setup.sh."
-        for idx in "${!mon_names[@]}"; do
-            body+=$'\n'"output \"${mon_names[$idx]}\" {"$'\n'"    mode \"${mon_modes[$idx]}\""$'\n'"}"
-        done
-        write_managed_file "$HOME/.config/niri/monitors.kdl" "$body"
-    elif [[ "$BRANCH" == "hyprland" ]]; then
-        body="-- Сгенерировано setup.sh."
-        for idx in "${!mon_names[@]}"; do
-            body+=$'\n'"hl.monitor({ output = \"${mon_names[$idx]}\", mode = \"${mon_modes[$idx]}\", position = \"${mon_x[$idx]}x0\", scale = \"1\" })"
-        done
-        write_managed_file "$HOME/.config/hypr/monitors.local.lua" "$body"
     fi
 
     info "настроено мониторов: ${#mon_names[@]}"
@@ -2231,7 +2005,6 @@ print_summary() {
 run_monitor_only() {
     (( TOTAL_START > 0 )) || TOTAL_START=$(_now)
     load_state
-    [[ -n "$BRANCH" ]] || BRANCH="${STATE_BRANCH:-main}"
     [[ -n "$PROFILE" ]] || PROFILE="${STATE_PROFILE:-minimal}"
     detect_gpu
     ensure_worktree
@@ -2247,7 +2020,7 @@ run_monitor_only() {
 
     step "Настройка мониторов"
     if ! graphical_session_available; then
-        die "нет графической сессии: запустите --monitor-only из Mango/Niri/Hyprland"
+        die "нет графической сессии: запустите --monitor-only из Mango"
     fi
     configure_monitors || die "не удалось получить режимы мониторов"
     if (( DRY_RUN )); then step_done "настройка мониторов запланирована"
@@ -2281,7 +2054,6 @@ main() {
         exit 0
     fi
 
-    choose_branch
     choose_profile
     choose_cachy
     choose_language

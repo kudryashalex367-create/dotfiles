@@ -3,7 +3,7 @@
 ## 0. Контекст
 - Рабочая директория — `$HOME/dotfiles`. Обычный git-репозиторий, публичный, ветка только `main`, remote `origin`.
 - Пакеты Stow: zsh, hypr, mango, kitty, fuzzel, mako, fastfetch, matugen, bin, pkglists, ai, starship, pipewire, systemd. Линкуются в `$HOME` установщиком `./setup.sh` (шаг Stow; или вручную `stow --no-folding -d "$HOME/dotfiles" -t "$HOME" -R <пакет>`).
-- Основной композитор в `main` — Mango (mangowm). Пакет `hypr` в `main` содержит только `hypridle.conf` и `hyprlock.conf` (используются для автоблокировки и экрана блокировки в Mango); полная сессия композитора Hyprland вынесена в отдельную ветку `hyprland`.
+- Композитор — Mango (mangowm). Пакет `hypr` содержит только `hypridle.conf` и `hyprlock.conf` (автоблокировка и экран блокировки в Mango).
 - Править ТОЛЬКО файлы внутри `~/dotfiles`, никогда по путям в `$HOME` (`sed -i` ломает симлинк).
 - Новый, удалённый или переименованный файл в пакете появится в системе после рестоу.
 - Git использовать напрямую (`git status`, `git diff`, `git log`).
@@ -59,7 +59,6 @@
 ## 4. Проверка (после каждой правки, до коммита)
 | Файл | Проверка |
 | :-- | :-- |
-| `hypr/**/hyprland.*`, `hypr/**/*.lua` | `hyprctl configerrors` (пусто = ок) |
 | `mango/**` | автопроверки нет: после правки `reload_config`, смотреть ошибки в логе композитора; валидация: `mango -c ~/.config/mango/config.conf -p` |
 | `*.zsh`, `.zshrc` | `zsh -n <файл>` |
 | `bin/.local/bin/*` | `bash -n` / `zsh -n` по shebang, `shellcheck` если есть |
