@@ -143,10 +143,6 @@
 
 <img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/2c192c7a-f3b1-4991-80c0-3b7fa5958495" />
 
-### ( ˘▽˘)っ Тёмная тема Telegram Desktop (Material You)
-
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/a3cf759e-d49a-4c89-b0ca-c9e16c654507" />
-
 ---
 
 <a id="hotkeys"></a>
