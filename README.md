@@ -219,6 +219,8 @@ cd ~/dotfiles
 
 Установщик сам проверит систему, включит `[multilib]`, выполнит полное обновление, установит официальные и AUR-пакеты, определит GPU, развернёт конфиги через GNU Stow и подготовит обои с палитрой matugen. Перед изменениями он показывает план (включая краткую сводку: какие новые пакеты будут скачаны из репозиториев, AUR и 32-бит) и спрашивает подтверждение; ветку, профиль и мониторы можно выбрать заранее флагами.
 
+Поддерживаются Arch Linux и CachyOS. На CachyOS уже включённые Cachy-репозитории, ядро и настройки пропускаются; на чистом Arch их можно добавить флагом `--cachy` или выбором в меню установщика.
+
 ### Конфигурации
 
 - **MangoWC** (`main`) — актуальная рекомендуемая конфигурация.
@@ -250,7 +252,7 @@ cd ~/dotfiles
 
 Язык можно выбрать интерактивно или флагом `--lang en|ru`. Для русского используется шрифт с поддержкой кириллицы (`FiraCode Nerd Font`), для английского — `JetBrainsMono Nerd Font`; выбор применяется к kitty, fuzzel, mako и fontconfig.
 
-Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--remove-gnome`, `--profile minimal|full`, `--branch main|niri|hyprland`, `--nvidia closed|open|580|470|390`, `--lang en|ru`, `--wallpapers-only`. Флаг `--remove-gnome` удаляет необязательные компоненты GNOME (оставляя Nautilus), отключает GDM и включает SDDM с темой `sddm-astronaut-theme`.
+Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--remove-gnome`, `--profile minimal|full`, `--branch main|niri|hyprland`, `--nvidia closed|open|580|470|390`, `--lang en|ru`, `--wallpapers-only`, `--cachy`. Флаг `--remove-gnome` удаляет необязательные компоненты GNOME (оставляя Nautilus), отключает GDM и включает SDDM с темой `sddm-astronaut-theme`.
 
 ---
 

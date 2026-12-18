@@ -26,6 +26,18 @@ BRANCH=""
 GPU_OVERRIDE=""
 NVIDIA_DRIVER_OVERRIDE="${DOTFILES_NVIDIA_DRIVER:-}"
 DOTFILES_LANG="${DOTFILES_LANG:-}"
+CACHY=0
+PACMAN_CONF="${DOTFILES_TEST_PACMAN_CONF:-/etc/pacman.conf}"
+CACHY_KEY="F3B607488DB35A47"
+CACHY_KERNEL="${CACHY_KERNEL:-linux-cachyos}"
+CACHY_EXTRA_PKGS=(cachyos-settings cachyos-hooks cachyos-rate-mirrors)
+CACHY_BOOTSTRAP_PKGS=(cachyos-keyring cachyos-mirrorlist cachyos-v3-mirrorlist cachyos-v4-mirrorlist)
+CACHY_BOOTSTRAP_URLS=(
+    "https://mirror.cachyos.org/repo/x86_64/cachyos/cachyos-keyring-20240331-1-any.pkg.tar.zst"
+    "https://mirror.cachyos.org/repo/x86_64/cachyos/cachyos-mirrorlist-27-1-any.pkg.tar.zst"
+    "https://mirror.cachyos.org/repo/x86_64/cachyos/cachyos-v3-mirrorlist-27-1-any.pkg.tar.zst"
+    "https://mirror.cachyos.org/repo/x86_64/cachyos/cachyos-v4-mirrorlist-27-1-any.pkg.tar.zst"
+)
 
 LOG_FILE="/dev/null"
 BACKUP_SESSION=""
@@ -63,6 +75,7 @@ usage() {
   --nvidia open|closed|580|470|390
                           драйвер NVIDIA (по умолчанию закрытый под поколение)
   --lang en|ru            язык интерфейса и шрифт (ru — с кириллицей)
+  --cachy                 подключить репозитории CachyOS, ядро и настройки
   --profile minimal|full  профиль пакетов
   --branch main|niri|hyprland
                           конфигурация окружения
@@ -255,6 +268,7 @@ parse_args() {
             --gpu) [[ -n "${2:-}" ]] || die "для --gpu нужно значение"; GPU_OVERRIDE="$2"; shift 2 ;;
             --nvidia) [[ -n "${2:-}" ]] || die "для --nvidia нужно значение"; NVIDIA_DRIVER_OVERRIDE="$2"; shift 2 ;;
             --lang) [[ -n "${2:-}" ]] || die "для --lang нужно значение"; DOTFILES_LANG="$2"; shift 2 ;;
+            --cachy) CACHY=1; shift ;;
             --profile) [[ -n "${2:-}" ]] || die "для --profile нужно значение"; PROFILE="$2"; shift 2 ;;
             --branch) [[ -n "${2:-}" ]] || die "для --branch нужно значение"; BRANCH="$2"; shift 2 ;;
             *) die "неизвестная опция: $1 (см. --help)" ;;
@@ -307,6 +321,14 @@ init_logging() {
     printf 'setup.sh: %s\n' "$(date '+%F %T %Z')" > "$LOG_FILE"
 }
 
+is_cachyos() {
+    [[ "${ID:-}" == "cachyos" ]]
+}
+
+is_arch_family() {
+    [[ "${ID:-}" == "arch" || "${ID:-}" == "cachyos" || " ${ID_LIKE:-} " == *" arch "* ]]
+}
+
 preflight() {
     (( EUID == 0 )) && die "не запускайте setup.sh от root: используйте обычного пользователя"
     [[ "$(uname -m)" == "x86_64" ]] || die "поддерживается только x86_64"
@@ -314,7 +336,8 @@ preflight() {
         # shellcheck disable=SC1091
         . /etc/os-release
     fi
-    [[ "${ID:-}" == "arch" ]] || die "нужен Arch Linux (ID=arch)"
+    is_arch_family || die "нужен Arch Linux или CachyOS (ID=arch/cachyos)"
+    is_cachyos && CACHY=1
     command -v pacman >/dev/null 2>&1 || die "pacman не найден"
     command -v git >/dev/null 2>&1 || die "git не найден"
     command -v sudo >/dev/null 2>&1 || die "sudo не найден"
@@ -432,6 +455,23 @@ choose_profile() {
         1|minimal) PROFILE="minimal" ;;
         2|full) PROFILE="full" ;;
         *) die "неизвестный профиль: $answer" ;;
+    esac
+}
+
+choose_cachy() {
+    (( CACHY )) && return 0
+    if cachy_repo_enabled; then CACHY=1; return 0; fi
+    (( ASSUME_YES )) && return 0
+
+    local default_choice="1" answer
+    _section "Компоненты CachyOS"
+    _option 1 "$default_choice" "Не добавлять" "чистый Arch"
+    _option 2 "$default_choice" "Добавить CachyOS" "репозитории, ядро и настройки"
+    read -r -p "$(_prompt "CachyOS [$default_choice]:")" answer || true
+    case "${answer:-$default_choice}" in
+        1|no|нет|arch) CACHY=0 ;;
+        2|yes|да|cachy|cachyos) CACHY=1 ;;
+        *) die "неизвестный выбор CachyOS: $answer" ;;
     esac
 }
 
@@ -732,14 +772,33 @@ cpu_packages() {
     esac
 }
 
+cachy_kernel_installed() {
+    pacman -Qq 2>/dev/null | grep -E '^linux-cachyos(-[a-z0-9-]+)?$' | grep -qvE -- '-headers$'
+}
+
+kernel_packages() {
+    cachy_kernel_installed && return 0
+    if (( CACHY )); then
+        printf '%s\n' "$CACHY_KERNEL" "$CACHY_KERNEL-headers"
+    else
+        printf '%s\n' linux-zen linux-zen-headers
+    fi
+}
+
+cachy_extra_packages() {
+    (( CACHY )) || return 0
+    local p
+    for p in "${CACHY_EXTRA_PKGS[@]}"; do
+        pacman -Qq "$p" >/dev/null 2>&1 || printf '%s\n' "$p"
+    done
+}
+
 common_packages() {
     cat <<'EOF'
 base-devel
 git
 stow
 sudo
-linux-zen
-linux-zen-headers
 linux-firmware-other
 linux-firmware-realtek
 linux-firmware-atheros
@@ -901,6 +960,8 @@ build_official_list() {
     {
         common_packages
         cpu_packages
+        kernel_packages
+        cachy_extra_packages
         branch_packages
         gpu_official_packages
         language_packages
@@ -909,6 +970,89 @@ build_official_list() {
 }
 build_multilib_list() { multilib_packages | sort -u; }
 build_aur_list() { aur_packages | sort -u; }
+
+cachy_repo_enabled() {
+    grep -Eq '^\[cachyos(-[^]]+)?\]' "$PACMAN_CONF" 2>/dev/null
+}
+
+cachy_isa_level() {
+    local ld="/lib/ld-linux-x86-64.so.2" help isa="base"
+    if [[ -x "$ld" ]]; then
+        help="$("$ld" --help 2>/dev/null || true)"
+        if grep -q 'x86-64-v3 (supported' <<< "$help"; then
+            isa="v3"
+            if grep -q 'x86-64-v4 (supported' <<< "$help"; then
+                isa="v4"
+                if command -v gcc >/dev/null 2>&1 \
+                   && gcc -march=native -Q --help=target 2>/dev/null | grep -qE -- '-march=[[:space:]]*znver[45]'; then
+                    isa="znver4"
+                fi
+            fi
+        fi
+    fi
+    printf '%s\n' "$isa"
+}
+
+cachy_repo_block() {
+    local isa="$1" repo ml
+    case "$isa" in
+        znver4) repo="znver4"; ml="v4" ;;
+        v4) repo="v4"; ml="v4" ;;
+        v3) repo="v3"; ml="v3" ;;
+        *) printf '[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n'; return 0 ;;
+    esac
+    printf '[cachyos-%s]\nInclude = /etc/pacman.d/cachyos-%s-mirrorlist\n\n[cachyos-core-%s]\nInclude = /etc/pacman.d/cachyos-%s-mirrorlist\n\n[cachyos-extra-%s]\nInclude = /etc/pacman.d/cachyos-%s-mirrorlist\n\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n' \
+        "$repo" "$ml" "$repo" "$ml" "$repo" "$ml"
+}
+
+cachy_repo_config() {
+    local isa="$1" block
+    block="$(cachy_repo_block "$isa")"
+    CACHY_BLOCK="$block" awk '
+        BEGIN { block=ENVIRON["CACHY_BLOCK"]; done=0 }
+        /^Architecture = x86_64/ { print "Architecture = auto"; next }
+        /^\[/ && $0 != "[options]" && !done { print block; print ""; done=1 }
+        { print }
+        END { if (!done) { print ""; print block } }
+    ' "$PACMAN_CONF"
+}
+
+ensure_cachy_repos() {
+    (( CACHY )) || return 0
+    cachy_repo_enabled && return 0
+
+    local isa
+    isa="$(cachy_isa_level)"
+    if (( DRY_RUN )); then
+        info "dry-run: подключил бы CachyOS репозитории ($isa)"
+        return 0
+    fi
+
+    if ! pacman-key --list-keys "$CACHY_KEY" >/dev/null 2>&1; then
+        run_root pacman-key --recv-keys "$CACHY_KEY" --keyserver keyserver.ubuntu.com \
+            || die "не удалось получить ключ CachyOS"
+        run_root pacman-key --lsign-key "$CACHY_KEY" || die "не удалось подписать ключ CachyOS"
+    fi
+
+    local p missing=0
+    for p in "${CACHY_BOOTSTRAP_PKGS[@]}"; do
+        pacman -Qq "$p" >/dev/null 2>&1 || missing=1
+    done
+    if (( missing )); then
+        run_root pacman -U --noconfirm "${CACHY_BOOTSTRAP_URLS[@]}" \
+            || die "не удалось установить keyring/mirrorlist CachyOS"
+    fi
+
+    local tmp
+    tmp="$(mktemp)"
+    cachy_repo_config "$isa" > "$tmp"
+
+    run_root cp -a "$PACMAN_CONF" "$PACMAN_CONF.bak.$(date +%Y%m%d-%H%M%S)" \
+        || die "не удалось сделать бэкап $PACMAN_CONF"
+    run_root tee "$PACMAN_CONF" < "$tmp" >/dev/null || die "не удалось записать $PACMAN_CONF"
+    rm -f "$tmp"
+    info "CachyOS репозитории подключены ($isa)"
+}
 
 multilib_enabled() {
     awk '
@@ -943,10 +1087,22 @@ enable_multilib() {
     info "multilib включён"
 }
 
+is_cachy_package() {
+    local p
+    [[ "$1" == linux-cachyos* ]] && return 0
+    for p in "${CACHY_EXTRA_PKGS[@]}"; do
+        [[ "$1" == "$p" ]] && return 0
+    done
+    return 1
+}
+
 validate_official_packages() {
     local -a pkgs=("$@") missing=()
     local p
     for p in "${pkgs[@]}"; do
+        if (( CACHY )) && is_cachy_package "$p" && ! cachy_repo_enabled; then
+            continue
+        fi
         if ! pacman -Si "$p" >/dev/null 2>&1 && ! pacman -Sg "$p" >/dev/null 2>&1; then
             missing+=("$p")
         fi
@@ -958,11 +1114,20 @@ validate_official_packages() {
     fi
 }
 
-systemd_boot_has_linux_zen() {
-    local entry
+installed_kernel_names() {
+    pacman -Qq 2>/dev/null | grep -E '^linux(-cachyos.*|-zen|-lts|-hardened)?$' || true
+}
+
+systemd_boot_has_kernel() {
+    local entry k
+    local -a kernels=()
+    mapfile -t kernels < <(installed_kernel_names)
+    ((${#kernels[@]})) || return 0
     for entry in /boot/loader/entries/*.conf; do
         [[ -f "$entry" ]] || continue
-        grep -q 'linux-zen' "$entry" && return 0
+        for k in "${kernels[@]}"; do
+            grep -qE "(vmlinuz|initramfs)-$k(\.img)?([[:space:]]|$)" "$entry" && return 0
+        done
     done
     return 1
 }
@@ -975,8 +1140,8 @@ refresh_bootloader() {
     if command -v bootctl >/dev/null 2>&1 && [[ -d /boot/loader ]]; then
         run_root_quiet "Обновление systemd-boot" bootctl update \
             || warn "bootctl update завершился с ошибкой"
-        systemd_boot_has_linux_zen \
-            || warn "systemd-boot: записи для linux-zen нет; создайте её вручную в /boot/loader/entries"
+        systemd_boot_has_kernel \
+            || warn "systemd-boot: записи для установленного ядра не найдены; создайте её вручную в /boot/loader/entries"
     fi
 }
 
@@ -2118,6 +2283,7 @@ main() {
 
     choose_branch
     choose_profile
+    choose_cachy
     choose_language
     detect_gpu
     resolve_nvidia_driver
@@ -2135,6 +2301,7 @@ main() {
         step_skip "обновление и multilib пропущены (--skip-packages)"
     else
         enable_multilib
+        ensure_cachy_repos
         run_root_quiet "Обновление системы и multilib" pacman -Syu --noconfirm \
             || die "pacman -Syu завершился с ошибкой"
         if (( DRY_RUN )); then step_done "система: обновление и multilib запланированы"
