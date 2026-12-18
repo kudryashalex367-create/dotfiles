@@ -242,9 +242,15 @@ cd ~/dotfiles
 ./setup.sh --monitor-only
 ```
 
+Скачать обои или обновить уже существующий каталог `~/wallpapers` без установки пакетов и правки конфигов:
+
+```bash
+./setup.sh --wallpapers-only
+```
+
 Язык можно выбрать интерактивно или флагом `--lang en|ru`. Для русского используется шрифт с поддержкой кириллицы (`FiraCode Nerd Font`), для английского — `JetBrainsMono Nerd Font`; выбор применяется к kitty, fuzzel, mako и fontconfig.
 
-Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--remove-gnome`, `--profile minimal|full`, `--branch main|niri|hyprland`, `--nvidia closed|open|580|470|390`, `--lang en|ru`. Флаг `--remove-gnome` удаляет необязательные компоненты GNOME (оставляя Nautilus), отключает GDM и включает SDDM с темой `sddm-astronaut-theme`.
+Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--remove-gnome`, `--profile minimal|full`, `--branch main|niri|hyprland`, `--nvidia closed|open|580|470|390`, `--lang en|ru`, `--wallpapers-only`. Флаг `--remove-gnome` удаляет необязательные компоненты GNOME (оставляя Nautilus), отключает GDM и включает SDDM с темой `sddm-astronaut-theme`.
 
 ---
 

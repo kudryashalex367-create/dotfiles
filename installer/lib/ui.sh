@@ -18,6 +18,7 @@
 : "${STEP_START:=0}"
 : "${CURRENT_STEP:=}"
 : "${MONITOR_ONLY:=0}"
+: "${WALLPAPERS_ONLY:=0}"
 : "${DRY_RUN:=0}"
 STEP_RESULTS=()
 
@@ -113,8 +114,11 @@ _banner() {
     local subtitle="${UI_SUBTITLE:-Arch Linux ${UI_SEP} Mango}"
     local mode="Установка"
     if (( MONITOR_ONLY )); then mode="Настройка мониторов"; fi
+    if (( WALLPAPERS_ONLY )); then mode="Обновление обоев"; fi
     if (( DRY_RUN )); then
-        if (( MONITOR_ONLY )); then mode="Мониторы ${UI_SEP} DRY RUN"; else mode="DRY RUN"; fi
+        if (( WALLPAPERS_ONLY )); then mode="Обои ${UI_SEP} DRY RUN"
+        elif (( MONITOR_ONLY )); then mode="Мониторы ${UI_SEP} DRY RUN"
+        else mode="DRY RUN"; fi
     fi
     log ""
     if (( UI_TTY && UI_UTF8 && UI_COLS >= 44 )); then

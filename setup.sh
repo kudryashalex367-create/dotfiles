@@ -17,6 +17,7 @@ WALLPAPERS_PIN="537f6a9251ad935090a6151a9433d4d606e6cad8"
 DRY_RUN=0
 SKIP_PACKAGES=0
 MONITOR_ONLY=0
+WALLPAPERS_ONLY=0
 REMOVE_GNOME=0
 ASSUME_YES=0
 VERBOSE=0
@@ -66,6 +67,7 @@ usage() {
   --branch main|niri|hyprland
                           конфигурация окружения
   --monitor-only          только настроить мониторы (из графической сессии)
+  --wallpapers-only       только скачать или обновить обои
   --remove-gnome          снести необязательные компоненты GNOME (оставить Nautilus) и включить SDDM
   --yes                   не задавать вопросов, использовать значения по умолчанию
   --verbose, -v           показывать полный вывод команд
@@ -246,6 +248,7 @@ parse_args() {
             --dry-run) DRY_RUN=1; shift ;;
             --skip-packages) SKIP_PACKAGES=1; shift ;;
             --monitor-only) MONITOR_ONLY=1; SKIP_PACKAGES=1; shift ;;
+            --wallpapers-only) WALLPAPERS_ONLY=1; SKIP_PACKAGES=1; shift ;;
             --remove-gnome) REMOVE_GNOME=1; shift ;;
             --yes) ASSUME_YES=1; shift ;;
             --verbose|-v) VERBOSE=1; shift ;;
@@ -287,6 +290,9 @@ parse_args() {
             en|ru) ;;
             *) die "--lang: поддерживаются en и ru" ;;
         esac
+    fi
+    if (( MONITOR_ONLY && WALLPAPERS_ONLY )); then
+        die "--monitor-only и --wallpapers-only несовместимы"
     fi
 }
 
@@ -1759,6 +1765,47 @@ ensure_wallpapers() {
     return 0
 }
 
+update_wallpapers() {
+    local dir="$WALLPAPERS_DIR"
+    if [[ ! -d "$dir/.git" ]]; then
+        warn "$dir уже существует, но это не git-репозиторий; обновление пропущено"
+        return 1
+    fi
+    if [[ -n "$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+        warn "в $dir есть локальные изменения; обновление пропущено"
+        return 1
+    fi
+    if (( DRY_RUN )); then
+        info "dry-run: обновил бы обои в $dir из origin/main"
+        return 0
+    fi
+    local branch
+    branch="$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    if [[ "$branch" != "main" ]]; then
+        if ! git -C "$dir" checkout main >/dev/null 2>&1; then
+            warn "не удалось переключить $dir на ветку main"
+            return 1
+        fi
+    fi
+    if ! git -C "$dir" fetch --quiet origin main; then
+        warn "не удалось получить обновления обоев из origin"
+        return 1
+    fi
+    if ! git -C "$dir" merge --ff-only --quiet origin/main; then
+        warn "обои не обновлены: локальная ветка main разошлась с origin/main"
+        return 1
+    fi
+    info "обои обновлены: $dir"
+}
+
+run_wallpapers_only() {
+    if [[ -d "$WALLPAPERS_DIR" ]]; then
+        update_wallpapers
+    else
+        ensure_wallpapers
+    fi
+}
+
 init_matugen() {
     local img=""
     if [[ -f "$WALLPAPERS_DIR/wallhaven-l315vy.png" ]]; then
@@ -2060,6 +2107,10 @@ main() {
     ensure_tty_console_font
     load_state
 
+    if (( WALLPAPERS_ONLY )); then
+        run_wallpapers_only || exit 1
+        exit 0
+    fi
     if (( MONITOR_ONLY )); then
         run_monitor_only
         exit 0
