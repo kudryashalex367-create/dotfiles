@@ -181,6 +181,7 @@ _agy_in() {
 }
 agy-dots() { _agy_in "$DOTFILES" "$@" }
 agy-cad()  { _agy_in "$HOME/cad-ai" "$@" }
+alias agy-full='http_proxy="http://127.0.0.1:10809" https_proxy="http://127.0.0.1:10809" HTTP_PROXY="http://127.0.0.1:10809" HTTPS_PROXY="http://127.0.0.1:10809" AI_AGENT_RUNNING=1 agy --dangerously-skip-permissions'
 
 # Added by Antigravity CLI installer
 export PATH="$HOME/.local/bin:$PATH"
