@@ -127,11 +127,7 @@ awww img "$RANDOM_WALL" --transition-type wipe --transition-step 90 \
 mkdir -p "$STATE_DIR"
 printf '%s\n' "$RANDOM_WALL" > "$STATE_DIR/last_awww" 2>/dev/null || true
 
-# 2. Синхронизируем с GNOME (на случай переключения в сессию №3)
-gsettings set org.gnome.desktop.background picture-uri "file://$RANDOM_WALL"
-gsettings set org.gnome.desktop.background picture-uri-dark "file://$RANDOM_WALL"
-
-# 3. Палитру считаем после шторки, чтобы reload Mango не совпал с анимацией.
+# 2. Палитру считаем после шторки, чтобы reload Mango не совпал с анимацией.
 #    Дебаунс: при нескольких запусках подряд matugen отработает только
 #    по последним обоям, а не на каждое переключение.
 schedule_palette "$RANDOM_WALL"

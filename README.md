@@ -41,13 +41,13 @@
 * (๑•̀ㅂ•́)و **CPU:** AMD Ryzen 5 5600H (6C/12T, Zen 3, до 4.28 GHz, 45W TDP)
 * (☞ﾟヮﾟ)☞ **GPU:** AMD Radeon Vega 7 / Cezanne (открытый драйвер `amdgpu` + Vulkan RADV + VA-API `radeonsi`)
 * (≧▽≦) **Display:** `DP-2` — 1920x1080 @ 144 Hz
-* (｡◕‿◕｡) **WM / Session:** Mango (mangowm) — основная сессия; GNOME (GDM) — запасная
+* (｡◕‿◕｡) **WM / Session:** Mango (mangowm) — основная сессия; SDDM (`sddm-astronaut-theme`) — экран входа
 * (✿◠‿◠) **Browser:** Firefox (Wayland-нативный режим, uBlock Origin)
 * ( ͡° ͜ʖ ͡°) **Terminal:** Kitty (начальный размер 960x600, OpenType-глифы `+ss01 +ss02 +cv01`, Powerline-табы, шлейф курсора)
 * (づ｡◕‿‿◕｡)づ **Shell:** Zsh + Oh My Zsh + Starship
 * ヽ(´▽`)/ **UI Suite:** Fuzzel (Overlay, скругление 16px), Mako, Hyprlock + Hypridle, awww (144Hz Wipe Engine)
 * (⌐■_■) **Theming:** `matugen` 4.x — генерация палитры Material You из обоев для Mango, Kitty, Fuzzel, Mako, Hyprlock, GTK 3/4 и Telegram (fallback — Obsidian Violet)
-* (｀・ω・´) **Cursor:** Bibata-Modern-Ice (24px, сквозная синхронизация в XCursor и GSettings)
+* (｀・ω・´) **Cursor:** Bibata-Modern-Ice (24px, XCursor и настройки Mango)
 * (ง •̀_•́)ง **Bootloader:** systemd-boot
 
 ---
@@ -81,7 +81,7 @@
 │   │   ├── mic-toggle          # Быстрое переключение микрофона с уведомлением
 │   │   ├── nowplaying          # Текущий трек для статус-баров и терминала
 │   │   ├── powermenu           # Fuzzel: выключение, перезагрузка, сон, блокировка
-│   │   ├── proxy               # Управление системным прокси (Mango, env, GSettings)
+│   │   ├── proxy               # Управление системным прокси (Mango, env, environment.d)
 │   │   ├── rec-toggle          # Фоновая запись экрана со звуком (Super + Alt + R)
 │   │   ├── screenshot          # Grim + Slurp скриншоты (область, окно, экран)
 │   │   ├── telegram-theme-pack # Сборка и автоприменение темы Telegram Desktop
@@ -183,7 +183,7 @@
 
 * **`rec-toggle`** (`Super + Alt + R`): фоновая запись экрана в MP4 с аппаратным ускорением VA-API. Создаёт виртуальный микшер `rec_mix` в PipeWire, одновременно захватывая чистый микрофон и системный звук (`<sink>.monitor`). По повторному нажатию финализирует файл, выгружает временные модули и копирует путь в буфер (`wl-copy`).
 * **`agy-limits`**: считывает текущие квоты моделей Gemini в Antigravity CLI через псевдотерминал и выводит их в аккуратное уведомление Mako.
-* **`proxy`**: единое управление локальным прокси (Xray/V2Ray/Mihomo). Применяет настройки в окружение Mango, GSettings (для WebKit/GTK) и `environment.d/proxy.conf` для systemd-сервисов. Команда `proxy restore` при входе ждёт открытия портов до 20 с, не сбрасывая сохранённый статус пользователя.
+* **`proxy`**: единое управление локальным прокси (Xray/V2Ray/Mihomo). Применяет настройки в окружение Mango и `environment.d/proxy.conf` для systemd-сервисов. Команда `proxy restore` при входе ждёт открытия портов до 20 с, не сбрасывая сохранённый статус пользователя.
 * **`dpms`**: универсальный переключатель питания дисплеев для `hypridle`.
 * **`keybinds`**: статический справочник всех хоткеев Mango в окне Fuzzel (`Super + /`).
 
@@ -244,7 +244,7 @@ cd ~/dotfiles
 
 Язык можно выбрать интерактивно или флагом `--lang en|ru`. Для русского используется шрифт с поддержкой кириллицы (`FiraCode Nerd Font`), для английского — `JetBrainsMono Nerd Font`; выбор применяется к kitty, fuzzel, mako и fontconfig.
 
-Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--profile minimal|full`, `--branch main|niri|hyprland`, `--nvidia closed|open|580|470|390`, `--lang en|ru`.
+Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--remove-gnome`, `--profile minimal|full`, `--branch main|niri|hyprland`, `--nvidia closed|open|580|470|390`, `--lang en|ru`. Флаг `--remove-gnome` удаляет необязательные компоненты GNOME (оставляя Nautilus), отключает GDM и включает SDDM с темой `sddm-astronaut-theme`.
 
 ---
 

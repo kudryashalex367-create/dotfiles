@@ -13,19 +13,13 @@ cliphist
 dnsmasq
 dosfstools
 efibootmgr
-extension-manager
 eza
 fastfetch
 fd
 firefox
 fuzzel
 gamemode
-gdm
 git
-gnome-control-center
-gnome-shell
-gnome-shell-extension-appindicator
-gnome-tweaks
 grim
 gvfs-gphoto2
 gvfs-mtp
@@ -55,6 +49,7 @@ playerctl
 polkit-gnome
 qt6ct
 ripgrep
+sddm
 slurp
 starship
 steam

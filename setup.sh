@@ -17,6 +17,7 @@ WALLPAPERS_PIN="537f6a9251ad935090a6151a9433d4d606e6cad8"
 DRY_RUN=0
 SKIP_PACKAGES=0
 MONITOR_ONLY=0
+REMOVE_GNOME=0
 ASSUME_YES=0
 VERBOSE=0
 PROFILE=""
@@ -65,6 +66,7 @@ usage() {
   --branch main|niri|hyprland
                           конфигурация окружения
   --monitor-only          только настроить мониторы (из графической сессии)
+  --remove-gnome          снести необязательные компоненты GNOME (оставить Nautilus) и включить SDDM
   --yes                   не задавать вопросов, использовать значения по умолчанию
   --verbose, -v           показывать полный вывод команд
 
@@ -244,6 +246,7 @@ parse_args() {
             --dry-run) DRY_RUN=1; shift ;;
             --skip-packages) SKIP_PACKAGES=1; shift ;;
             --monitor-only) MONITOR_ONLY=1; SKIP_PACKAGES=1; shift ;;
+            --remove-gnome) REMOVE_GNOME=1; shift ;;
             --yes) ASSUME_YES=1; shift ;;
             --verbose|-v) VERBOSE=1; shift ;;
             --gpu) [[ -n "${2:-}" ]] || die "для --gpu нужно значение"; GPU_OVERRIDE="$2"; shift 2 ;;
@@ -771,7 +774,7 @@ btop
 wget
 curl
 zram-generator
-gdm
+sddm
 noto-fonts
 noto-fonts-cjk
 noto-fonts-emoji
@@ -851,6 +854,7 @@ multilib_packages() {
 
 aur_packages() {
     echo bibata-cursor-theme
+    echo sddm-astronaut-theme
     if [[ "$PROFILE" == "full" ]]; then
         echo vesktop-bin; echo opencode-bin; echo happ-desktop-bin
     fi
@@ -1769,9 +1773,62 @@ ensure_zsh_framework() {
     done
 }
 
+remove_gnome() {
+    local -a targets=(
+        gdm
+        gnome-shell
+        gnome-control-center
+        gnome-tweaks
+        extension-manager
+        gnome-shell-extension-appindicator
+        gnome-shell-extension-blur-my-shell
+        gnome-shell-extension-compiz-windows-effect-git
+        gnome-shell-extension-dash-to-dock
+        xdg-desktop-portal-gnome
+    )
+    local -a installed=()
+    local p
+    for p in "${targets[@]}"; do
+        pacman -Qq "$p" >/dev/null 2>&1 && installed+=("$p")
+    done
+    if ((${#installed[@]} == 0)); then
+        info "компоненты GNOME не найдены — сносить нечего"
+        return 0
+    fi
+    if (( DRY_RUN )); then
+        info "dry-run: снёс бы GNOME: ${installed[*]}"
+        return 0
+    fi
+    info "Удаляю GNOME-компоненты: ${installed[*]}"
+    run_root systemctl disable gdm.service >/dev/null 2>&1 || true
+    run_root pacman -Rns --noconfirm "${installed[@]}" || warn "не удалось удалить часть GNOME"
+    if pacman -Qq sddm >/dev/null 2>&1; then
+        run_root systemctl enable --force sddm.service || warn "не удалось включить sddm"
+    fi
+}
+
+configure_sddm() {
+    local conf_dir="/etc/sddm.conf.d"
+    local conf_file="$conf_dir/10-dotfiles-theme.conf"
+    local content
+    content="[Theme]
+Current=sddm-astronaut-theme
+
+[General]
+Numlock=on"
+    if (( DRY_RUN )); then
+        info "dry-run: записал бы $conf_file (тема sddm-astronaut-theme)"
+        return 0
+    fi
+    pacman -Qq sddm >/dev/null 2>&1 || return 0
+    run_root mkdir -p "$conf_dir" || { warn "не удалось создать $conf_dir"; return 0; }
+    printf '%s\n' "$content" | sudo tee "$conf_file" >/dev/null \
+        || warn "не удалось записать $conf_file"
+}
+
 configure_services() {
     (( SKIP_PACKAGES )) && return 0
-    if (( DRY_RUN )); then info "dry-run: включил бы NetworkManager, bluetooth, gdm, pipewire и zsh"; return 0; fi
+    if (( DRY_RUN )); then info "dry-run: включил бы NetworkManager, bluetooth, sddm, pipewire и zsh"; return 0; fi
 
     if pacman -Qq networkmanager >/dev/null 2>&1; then
         if systemctl is-enabled --quiet iwd.service >/dev/null 2>&1 \
@@ -1784,8 +1841,8 @@ configure_services() {
     if pacman -Qq bluez >/dev/null 2>&1; then
         run_root systemctl enable --now bluetooth.service || warn "не удалось включить bluetooth"
     fi
-    if pacman -Qq gdm >/dev/null 2>&1 && ! systemctl is-enabled display-manager.service >/dev/null 2>&1; then
-        run_root systemctl enable gdm.service || warn "не удалось включить gdm"
+    if pacman -Qq sddm >/dev/null 2>&1; then
+        run_root systemctl enable --force sddm.service || warn "не удалось включить sddm"
     fi
     if [[ " ${GPU_PROFILES[*]} " == *" qemu "* ]] && pacman -Qq qemu-guest-agent >/dev/null 2>&1; then
         if [[ -e /dev/virtio-ports/org.qemu.guest_agent.0 ]]; then
@@ -1835,6 +1892,7 @@ print_plan() {
         _field "Мониторы" "после входа в графическую сессию (--monitor-only)"
     fi
     if [[ -d "$WALLPAPERS_DIR" ]]; then _field "Обои" "$WALLPAPERS_DIR (уже есть)"; else _field "Обои" "будут загружены из проверяемого источника"; fi
+    if (( REMOVE_GNOME )); then _field "GNOME" "будет удалён (останется Nautilus) и включён SDDM"; fi
     if (( DRY_RUN )); then
         _field "Лог" "не создаётся (dry-run)"
     else
@@ -2025,6 +2083,8 @@ main() {
 
     step "Сервисы и финальная проверка"
     ensure_zsh_framework
+    if (( REMOVE_GNOME )); then remove_gnome; fi
+    configure_sddm
     configure_services
     if (( SKIP_PACKAGES )); then
         step_skip "настройка сервисов пропущена (--skip-packages)"

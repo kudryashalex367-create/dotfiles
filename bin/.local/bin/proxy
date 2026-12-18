@@ -7,11 +7,10 @@
 #   proxy status   показать состояние
 #   proxy restore  применить сохранённое (вызывается из AUTOSTART)
 #
-# Прокси применяется в трёх местах, чтобы не дублировать его в конфигах:
-#   1. env Hyprland (hyprctl keyword env) — для новых процессов композитора;
-#   2. GSettings — для GTK/GNOME-приложений (WebKitGTK и пр.);
-#   3. ~/.config/environment.d/proxy.conf — для systemd --user (сервисы,
-#      которые Hyprland не порождает).
+# Прокси применяется в двух местах, чтобы не дублировать его в конфигах:
+#   1. env композитора (Hyprland/Mango) — для новых процессов;
+#   2. ~/.config/environment.d/proxy.conf — для systemd --user (сервисы,
+#      которые композитор не порождает).
 #
 # Оговорка: Hyprland умеет только выставлять переменную, но не удалять её.
 # «Выключение» пишет пустую строку — curl/wget и большинство библиотек
@@ -97,22 +96,6 @@ current_compositor() {
     fi
 }
 
-apply_gsettings() {
-    command -v gsettings >/dev/null 2>&1 || return 0
-
-    if [[ "$1" == "on" ]]; then
-        gsettings set org.gnome.system.proxy mode 'manual'
-        gsettings set org.gnome.system.proxy.http host "$PROXY_HOST"
-        gsettings set org.gnome.system.proxy.http port "$HTTP_PORT"
-        gsettings set org.gnome.system.proxy.https host "$PROXY_HOST"
-        gsettings set org.gnome.system.proxy.https port "$HTTP_PORT"
-        gsettings set org.gnome.system.proxy.socks host "$PROXY_HOST"
-        gsettings set org.gnome.system.proxy.socks port "$SOCKS_PORT"
-    else
-        gsettings set org.gnome.system.proxy mode 'none'
-    fi
-}
-
 apply_environment_d() {
     if [[ "$1" == "on" ]]; then
         cat > "$ENV_FILE" <<EOF
@@ -164,13 +147,11 @@ apply_state() {
 
     if [[ "$state" == "on" ]]; then
         apply_compositor_env "$HTTP_URL" "$SOCKS_URL" "$NO_PROXY_LIST"
-        apply_gsettings on
         apply_environment_d on
         notify "(^_^)b Прокси включён" "${HTTP_URL} / ${SOCKS_URL}"
     else
         # Выключение: пустые значения (Hyprland/Mango не умеют unset).
         apply_compositor_env "" "" "$NO_PROXY_LIST"
-        apply_gsettings off
         apply_environment_d off
         notify "(•_•) Прокси выключен" "прямое подключение"
     fi

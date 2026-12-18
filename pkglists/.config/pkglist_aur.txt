@@ -1,9 +1,7 @@
 bibata-cursor-theme
-gnome-shell-extension-blur-my-shell
-gnome-shell-extension-compiz-windows-effect-git
-gnome-shell-extension-dash-to-dock
 happ-desktop-bin
 matugen-bin
 opencode-bin
+sddm-astronaut-theme
 vesktop-bin
 yay
