@@ -325,6 +325,30 @@ preflight() {
     fi
 }
 
+ensure_tty_console_font() {
+    [[ "${TERM:-}" == "linux" ]] || return 0
+    [[ -t 1 ]] || return 0
+    local font="cyr-sun16"
+    [[ -f "/usr/share/kbd/consolefonts/$font.psfu.gz" ]] || {
+        warn "в TTY нет консольного шрифта $font (пакет kbd)"
+        return 0
+    }
+    if (( DRY_RUN )); then
+        info "dry-run: включил бы UTF-8 и шрифт $font в TTY"
+        return 0
+    fi
+    if command -v setfont >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        sudo -n kbd_mode -u >/dev/null 2>&1 || true
+        if sudo -n setfont -u "$font" >/dev/null 2>&1; then
+            info "TTY: включён кириллический шрифт $font"
+        else
+            warn "не удалось включить шрифт $font в TTY"
+        fi
+    else
+        warn "кириллица в TTY может не отображаться; выполните: sudo setfont -u $font"
+    fi
+}
+
 load_state() {
     if [[ -f "$STATE_FILE" ]]; then
         # shellcheck disable=SC1090
@@ -2033,6 +2057,7 @@ main() {
     init_logging
     _banner
     preflight
+    ensure_tty_console_font
     load_state
 
     if (( MONITOR_ONLY )); then
