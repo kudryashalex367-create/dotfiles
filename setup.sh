@@ -1866,6 +1866,24 @@ configure_services() {
     command -v fc-cache >/dev/null 2>&1 && run fc-cache -f >/dev/null || true
 }
 
+_download_field_text() {
+    local total="$1"; shift
+    local -a new=("$@")
+    local already preview max=10 word="новых"
+    (( total == 0 )) && { printf 'не требуются'; return; }
+    if ((${#new[@]} == 0)); then
+        printf 'ничего %s все %d уже установлены' "$UI_SEP" "$total"
+        return;
+    fi
+    already=$((total - ${#new[@]}))
+    preview="${new[*]:0:max}"
+    ((${#new[@]} > max)) && preview+=" … и ещё $((${#new[@]} - max))"
+    ((${#new[@]} == 1)) && word="новый"
+    printf '%d %s' "${#new[@]}" "$word"
+    (( already > 0 )) && printf ', %d уже установлено' "$already"
+    printf ': %s' "$preview"
+}
+
 print_plan() {
     local -a official aur multilib
     mapfile -t official < <(build_official_list)
@@ -1883,6 +1901,16 @@ print_plan() {
     else
         if multilib_enabled; then _field "multilib" "включён"; else _field "multilib" "будет включён"; fi
         _field "Пакеты" "репозитории ${#official[@]} ${UI_SEP} AUR ${#aur[@]} ${UI_SEP} 32-бит ${#multilib[@]}"
+        local -A installed=()
+        local p
+        while IFS= read -r p; do [[ -n "$p" ]] && installed["$p"]=1; done < <(pacman -Qq 2>/dev/null || true)
+        local -a new_official=() new_aur=() new_multilib=()
+        for p in "${official[@]}"; do [[ -n "${installed[$p]:-}" ]] || new_official+=("$p"); done
+        for p in "${aur[@]}"; do [[ -n "${installed[$p]:-}" ]] || new_aur+=("$p"); done
+        for p in "${multilib[@]}"; do [[ -n "${installed[$p]:-}" ]] || new_multilib+=("$p"); done
+        _field "Скачать (репо)" "$(_download_field_text "${#official[@]}" "${new_official[@]}")"
+        _field "Скачать (AUR)" "$(_download_field_text "${#aur[@]}" "${new_aur[@]}")"
+        _field "Скачать (32-бит)" "$(_download_field_text "${#multilib[@]}" "${new_multilib[@]}")"
     fi
     if graphical_session_available; then
         local -a displays=()
@@ -1891,7 +1919,7 @@ print_plan() {
     else
         _field "Мониторы" "после входа в графическую сессию (--monitor-only)"
     fi
-    if [[ -d "$WALLPAPERS_DIR" ]]; then _field "Обои" "$WALLPAPERS_DIR (уже есть)"; else _field "Обои" "будут загружены из проверяемого источника"; fi
+    if [[ -d "$WALLPAPERS_DIR" ]]; then _field "Обои" "$WALLPAPERS_DIR (уже есть)"; else _field "Обои" "github.com/kudryashalex367-create/wallpapers (загрузка)"; fi
     if (( REMOVE_GNOME )); then _field "GNOME" "будет удалён (останется Nautilus) и включён SDDM"; fi
     if (( DRY_RUN )); then
         _field "Лог" "не создаётся (dry-run)"
