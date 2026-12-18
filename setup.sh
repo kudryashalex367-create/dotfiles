@@ -950,6 +950,19 @@ refresh_bootloader() {
     fi
 }
 
+remove_conflicting_aur_packages() {
+    local pkg
+    for pkg in matugen-bin; do
+        pacman -Qq "$pkg" >/dev/null 2>&1 || continue
+        if (( DRY_RUN )); then
+            info "dry-run: удалил бы конфликтующий $pkg (вместо него ставится официальный matugen)"
+            continue
+        fi
+        run_root_quiet "Удаление конфликтующего $pkg" pacman -R --noconfirm "$pkg" \
+            || die "не удалось удалить конфликтующий $pkg"
+    done
+}
+
 install_official() {
     local -a pkgs
     mapfile -t pkgs < <(build_official_list)
@@ -958,6 +971,7 @@ install_official() {
         if (( ! SKIP_PACKAGES )); then
             info "Проверяю имена ${#pkgs[@]} официальных пакетов"
             validate_official_packages "${pkgs[@]}"
+            remove_conflicting_aur_packages
         fi
         _field "Официальные пакеты" "${#pkgs[@]}"
         _package_list "${pkgs[@]}"
@@ -966,6 +980,7 @@ install_official() {
     (( SKIP_PACKAGES )) && return 0
     info "Проверяю имена ${#pkgs[@]} официальных пакетов"
     validate_official_packages "${pkgs[@]}"
+    remove_conflicting_aur_packages
     run_root_quiet "Установка официальных пакетов (${#pkgs[@]})" \
         pacman -S --needed --noconfirm "${pkgs[@]}" || die "не удалось установить официальные пакеты"
 }

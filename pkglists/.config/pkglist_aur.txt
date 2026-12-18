@@ -1,6 +1,5 @@
 bibata-cursor-theme
 happ-desktop-bin
-matugen-bin
 opencode-bin
 sddm-astronaut-theme
 vesktop-bin
