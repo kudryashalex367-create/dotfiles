@@ -55,11 +55,7 @@ schedule_palette() {
 
 detect_max_hz() {
     local hz=""
-    if command -v hyprctl >/dev/null 2>&1 && hyprctl monitors -j >/dev/null 2>&1; then
-        hz=$(hyprctl monitors -j 2>/dev/null | jq -r '[.[].refreshRate // 0] | max // 0' 2>/dev/null)
-    elif command -v niri >/dev/null 2>&1 && niri msg -j outputs >/dev/null 2>&1; then
-        hz=$(niri msg -j outputs 2>/dev/null | jq -r '[.[] | .modes[]? | (.refresh_rate // 0) / (if .refresh_rate > 1000 then 1000 else 1 end)] | max // 0' 2>/dev/null)
-    elif command -v wlr-randr >/dev/null 2>&1; then
+    if command -v wlr-randr >/dev/null 2>&1; then
         hz=$(wlr-randr --json 2>/dev/null | jq -r '[.[] | .modes[]? | .refresh // 0] | max // 0' 2>/dev/null)
     fi
     hz=${hz%.*}

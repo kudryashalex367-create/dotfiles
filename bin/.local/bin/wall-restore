@@ -37,11 +37,7 @@ matugen image "$img" --mode dark --type scheme-fidelity --prefer saturation </de
 makoctl reload 2>/dev/null || true
 pkill -SIGUSR1 -x kitty 2>/dev/null || true
 
-# 3. Композитор: Hyprland перечитываем вручную. Mango подхватывает
-# изменённый colors.conf сам через config watcher.
-reload_wm() {
-    if command -v hyprctl >/dev/null 2>&1 && hyprctl version >/dev/null 2>&1; then
-        hyprctl reload >/dev/null 2>&1 || true
-    fi
-}
-reload_wm
+# 3. Композитор: автоперезагрузка выключена, reload делаем явно.
+if command -v mmsg >/dev/null 2>&1; then
+    mmsg dispatch reload_config >/dev/null 2>&1 || true
+fi

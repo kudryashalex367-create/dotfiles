@@ -1362,6 +1362,12 @@ write_managed_file() {
     mv "$tmp" "$path"
 }
 
+reload_mango_config() {
+    (( DRY_RUN )) && return 0
+    command -v mmsg >/dev/null 2>&1 || return 0
+    mmsg dispatch reload_config >/dev/null 2>&1 || true
+}
+
 gpu_env_pairs() {
     case "$GPU_PRIMARY" in
         amd)
@@ -1429,6 +1435,7 @@ prepare_env_configs() {
             [[ -n "$var" ]] && body+=$'\n'"env=$var,$val"
         done
         write_managed_file "$HOME/.config/mango/gpu.conf" "$body"
+        reload_mango_config
     fi
 
     local env_body="# Сгенерировано setup.sh."
@@ -1629,6 +1636,7 @@ configure_monitors() {
             body+=$'\n'"monitor_rule=name:^${mon_names[$idx]}$,width:${mon_w[$idx]},height:${mon_h[$idx]},refresh:${rr%%.*},x:${mon_x[$idx]},y:0,scale:1,vrr:0"
         done
         write_managed_file "$HOME/.config/mango/monitors.conf" "$body"
+        reload_mango_config
     fi
 
     info "настроено мониторов: ${#mon_names[@]}"
