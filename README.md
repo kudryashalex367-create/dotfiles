@@ -39,12 +39,12 @@
 * (๑•̀ㅂ•́)و **CPU:** AMD Ryzen 5 5600H (6C/12T, Zen 3, до 4.28 GHz, 45W TDP)
 * (☞ﾟヮﾟ)☞ **GPU:** AMD Radeon Vega 7 / Cezanne (открытый драйвер `amdgpu` + Vulkan RADV + VA-API `radeonsi`)
 * (≧▽≦) **Display:** `DP-2` — 1920x1080 @ 144 Hz
-* (｡◕‿◕｡) **WM / Session:** Mango (mangowm) — основная сессия; SDDM (`sddm-astronaut-theme`) — экран входа
+* (｡◕‿◕｡) **WM / Session:** Mango (mangowm) — основная сессия; SDDM (`sddm-astronaut-theme`) — экран входа с текущими обоями и палитрой
 * (✿◠‿◠) **Browser:** Firefox (Wayland-нативный режим, uBlock Origin)
 * ( ͡° ͜ʖ ͡°) **Terminal:** Kitty (начальный размер 960x600, OpenType-глифы `+ss01 +ss02 +cv01`, Powerline-табы, шлейф курсора)
 * (づ｡◕‿‿◕｡)づ **Shell:** Zsh + Oh My Zsh + Starship
 * ヽ(´▽`)/ **UI Suite:** Fuzzel (Overlay, скругление 16px), Mako, Hyprlock + Hypridle, awww (144Hz Wipe Engine)
-* (⌐■_■) **Theming:** `matugen` 4.x — генерация палитры Material You из обоев для Mango, Kitty, Fuzzel, Mako, Hyprlock, GTK 3/4 и Telegram (fallback — Obsidian Violet)
+* (⌐■_■) **Theming:** `matugen` 4.x — генерация палитры Material You из обоев для Mango, Kitty, Fuzzel, Mako, Hyprlock, SDDM, GTK 3/4 и Telegram (fallback — Obsidian Violet)
 * (｀・ω・´) **Cursor:** Bibata-Modern-Ice (24px, XCursor и настройки Mango)
 * (ง •̀_•́)ง **Bootloader:** systemd-boot
 
@@ -55,7 +55,7 @@
 
 * (づ｡◕‿‿◕｡)づ **Окружение на Mango.** Чистый и быстрый тайлинг (dwindle / scroller), аппаратный рендеринг, плавные анимации и развитая система тегов и групп окон (`groupjoin`, `togglegroupbar`).
 * (•̀ᴗ•́)و **Автоблокировка и экран блокировки.** Mango использует `hypridle` (с адаптивным скриптом `dpms`) и `hyprlock`, которые стилизуются через matugen в единой гамме.
-* (◕‿◕) **Единая палитра Material You.** Смена обоев в один клик (`Super + A` / `Super + W`) запускает `matugen 4.x`: перекрашиваются Mango, Kitty, Fuzzel, Mako, Hyprlock, GTK и Telegram Desktop.
+* (◕‿◕) **Единая палитра Material You.** Смена обоев в один клик (`Super + A` / `Super + W`) запускает `matugen 4.x`: перекрашиваются Mango, Kitty, Fuzzel, Mako, Hyprlock, SDDM, GTK и Telegram Desktop.
 * (^-^)b **Медиа-центр и звук.** Fuzzel-меню управления плеерами (`media-menu`), звуковыми выходами и микрофонами (`audio-menu`), автообъединение аудиоустройств через PipeWire (`audio-combine.service`), фоновая запись экрана со звуком (`rec-toggle` / `recvid`).
 
 ---
@@ -244,7 +244,7 @@ cd ~/dotfiles
 
 Язык можно выбрать интерактивно или флагом `--lang en|ru`. Для русского используется шрифт с поддержкой кириллицы (`FiraCode Nerd Font`), для английского — `JetBrainsMono Nerd Font`; выбор применяется к kitty, fuzzel, mako и fontconfig.
 
-Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--remove-gnome`, `--profile minimal|full`, `--nvidia closed|open|580|470|390`, `--lang en|ru`, `--wallpapers-only`, `--cachy`. Флаг `--remove-gnome` удаляет необязательные компоненты GNOME (оставляя Nautilus), отключает GDM и включает SDDM с темой `sddm-astronaut-theme`.
+Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--remove-gnome`, `--profile minimal|full`, `--nvidia closed|open|580|470|390`, `--lang en|ru`, `--wallpapers-only`, `--sddm-only`, `--cachy`. Флаг `--remove-gnome` удаляет необязательные компоненты GNOME (оставляя Nautilus), отключает GDM и включает SDDM с темой `sddm-astronaut-theme`.
 
 ---
 

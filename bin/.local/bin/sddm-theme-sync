@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+state_dir="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
+dst_dir="/var/lib/dotfiles-sddm"
+
+[[ -d "$dst_dir" && -w "$dst_dir" ]] || exit 0
+[[ -r "$state_dir/last" ]] || exit 0
+
+wall="$(<"$state_dir/last")"
+[[ -f "$wall" ]] || exit 0
+
+trap 'rm -f "$dst_dir/.dotfiles.conf.$$" "$dst_dir/.wallpaper.$$"' EXIT
+
+sync_file() {
+    local src="$1" dst="$2" tmp
+    [[ -r "$src" ]] || return 0
+    cmp -s -- "$src" "$dst" 2>/dev/null && return 0
+    tmp="$dst_dir/.${dst##*/}.$$"
+    install -m 0644 -- "$src" "$tmp"
+    mv -f -- "$tmp" "$dst"
+}
+
+sync_file "$wall" "$dst_dir/wallpaper"
+sync_file "$state_dir/sddm.conf" "$dst_dir/dotfiles.conf"

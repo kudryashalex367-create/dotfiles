@@ -36,6 +36,11 @@ output_path = '~/.config/starship.toml'
 input_path  = '~/.config/matugen/templates/telegram-colors.tdesktop'
 output_path = '~/.cache/wall-colors/colors.tdesktop'
 
+# SDDM: тема и обои берутся из сессии (копируются в /var/lib/dotfiles-sddm)
+[templates.sddm]
+input_path  = '~/.config/matugen/templates/sddm.conf'
+output_path = '~/.cache/wall-colors/sddm.conf'
+
 # GTK 3 & GTK 4 (libadwaita safe color variables)
 [templates.gtk3]
 input_path  = '~/.config/matugen/templates/gtk-colors.css'

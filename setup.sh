@@ -17,6 +17,7 @@ DRY_RUN=0
 SKIP_PACKAGES=0
 MONITOR_ONLY=0
 WALLPAPERS_ONLY=0
+SDDM_ONLY=0
 REMOVE_GNOME=0
 ASSUME_YES=0
 VERBOSE=0
@@ -78,6 +79,7 @@ usage() {
   --profile minimal|full  профиль пакетов
   --monitor-only          только настроить мониторы (из графической сессии)
   --wallpapers-only       только скачать или обновить обои
+  --sddm-only             только настроить тему SDDM
   --remove-gnome          снести необязательные компоненты GNOME (оставить Nautilus) и включить SDDM
   --yes                   не задавать вопросов, использовать значения по умолчанию
   --verbose, -v           показывать полный вывод команд
@@ -254,6 +256,7 @@ parse_args() {
             --skip-packages) SKIP_PACKAGES=1; shift ;;
             --monitor-only) MONITOR_ONLY=1; SKIP_PACKAGES=1; shift ;;
             --wallpapers-only) WALLPAPERS_ONLY=1; SKIP_PACKAGES=1; shift ;;
+            --sddm-only) SDDM_ONLY=1; SKIP_PACKAGES=1; shift ;;
             --remove-gnome) REMOVE_GNOME=1; shift ;;
             --yes) ASSUME_YES=1; shift ;;
             --verbose|-v) VERBOSE=1; shift ;;
@@ -1828,7 +1831,13 @@ remove_gnome() {
 configure_sddm() {
     local conf_dir="/etc/sddm.conf.d"
     local conf_file="$conf_dir/10-dotfiles-theme.conf"
-    local content
+    local theme_dir="/usr/share/sddm/themes/sddm-astronaut-theme"
+    local theme_conf="$REPO_DIR/installer/sddm/dotfiles.conf"
+    local sddm_dir="/var/lib/dotfiles-sddm"
+    local sync_script="$REPO_DIR/bin/.local/bin/sddm-theme-sync"
+    local user_name group_name content
+    user_name="$(id -un)"
+    group_name="$(id -gn)"
     content="[Theme]
 Current=sddm-astronaut-theme
 
@@ -1836,12 +1845,35 @@ Current=sddm-astronaut-theme
 Numlock=on"
     if (( DRY_RUN )); then
         info "dry-run: записал бы $conf_file (тема sddm-astronaut-theme)"
+        info "dry-run: создал бы $sddm_dir, привязал бы к теме SDDM и синхронизировал обои с палитрой"
         return 0
     fi
     pacman -Qq sddm >/dev/null 2>&1 || return 0
     run_root mkdir -p "$conf_dir" || { warn "не удалось создать $conf_dir"; return 0; }
     printf '%s\n' "$content" | sudo tee "$conf_file" >/dev/null \
         || warn "не удалось записать $conf_file"
+
+    if [[ -d "$theme_dir" && -f "$theme_conf" ]]; then
+        run_root install -d -m 755 -o "$user_name" -g "$group_name" "$sddm_dir" \
+            || { warn "не удалось создать $sddm_dir"; return 0; }
+        if [[ ! -e "$sddm_dir/dotfiles.conf" ]]; then
+            run_root install -m 644 -o "$user_name" -g "$group_name" "$theme_conf" "$sddm_dir/dotfiles.conf" \
+                || warn "не удалось установить стартовый конфиг SDDM-темы"
+        fi
+        run_root ln -sfn "$sddm_dir/dotfiles.conf" "$theme_dir/Themes/dotfiles.conf" \
+            || warn "не удалось привязать конфиг SDDM-темы"
+        run_root ln -sfn "$sddm_dir/wallpaper" "$theme_dir/Backgrounds/session" \
+            || warn "не удалось привязать фон SDDM-темы"
+        if [[ -x "$sync_script" ]]; then
+            "$sync_script" >/dev/null 2>&1 || warn "не удалось синхронизировать обои и палитру SDDM"
+        fi
+        if [[ -f "$theme_dir/metadata.desktop" ]]; then
+            run_root sed -i 's#^ConfigFile=.*#ConfigFile=Themes/dotfiles.conf#' "$theme_dir/metadata.desktop" \
+                || warn "не удалось переключить SDDM-тему на dotfiles.conf"
+        fi
+    else
+        warn "тема sddm-astronaut-theme не найдена; оставил стандартный вид"
+    fi
 }
 
 configure_services() {
@@ -2059,6 +2091,10 @@ main() {
     fi
     if (( MONITOR_ONLY )); then
         run_monitor_only
+        exit 0
+    fi
+    if (( SDDM_ONLY )); then
+        configure_sddm
         exit 0
     fi
 

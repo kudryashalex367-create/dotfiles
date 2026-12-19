@@ -27,6 +27,14 @@ fi
 state_dir="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
 mkdir -p "$state_dir"
 
+sync_sddm_theme() {
+    local helper
+    helper="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/sddm-theme-sync"
+    if [[ -x "$helper" ]]; then
+        "$helper" >/dev/null 2>&1 || true
+    fi
+}
+
 # Сериализуем запуски: быстрые переключения обоев не должны гонять matugen
 # параллельно и перетирать друг другу сгенерированные файлы.
 if command -v flock >/dev/null 2>&1; then
@@ -37,6 +45,7 @@ fi
 printf '%s\n' "$img" > "$state_dir/last"
 # Стабильная ссылка для hyprlock и других клиентов без привязки к имени файла.
 ln -sfn "$img" "$state_dir/current" 2>/dev/null || true
+sync_sddm_theme
 
 # Шрифт для шаблонов matugen выбирается установщиком по языку.
 matugen_vars="${XDG_CONFIG_HOME:-$HOME/.config}/matugen/vars.json"
@@ -75,6 +84,7 @@ if ! matugen_out=$(matugen "${matugen_args[@]}" </dev/null 2>&1); then
     echo "если ругается на --type/--prefer: сбрось PALETTE_TYPE/PALETTE_PREFER и сверься с matugen --help" >&2
     exit 1
 fi
+sync_sddm_theme
 
 # 3. Reload целей, которые умеют перечитывать конфиг на лету
 makoctl reload 2>/dev/null || true

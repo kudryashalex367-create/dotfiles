@@ -13,6 +13,15 @@ img="$(<"$state_file")"
 mkdir -p "$state_dir"
 ln -sfn "$img" "$state_dir/current" 2>/dev/null || true
 
+sync_sddm_theme() {
+    local helper
+    helper="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/sddm-theme-sync"
+    if [[ -x "$helper" ]]; then
+        "$helper" >/dev/null 2>&1 || true
+    fi
+}
+sync_sddm_theme
+
 # 1. Если awww доступен, проверяем нужно ли обновить обои в awww
 last_awww=""
 [[ -r "$last_awww_file" ]] && last_awww="$(<"$last_awww_file")"
@@ -32,7 +41,15 @@ fi
 # 2. Палитра matugen
 command -v matugen >/dev/null 2>&1 || exit 0
 
-matugen image "$img" --mode dark --type scheme-fidelity --prefer saturation </dev/null >/dev/null 2>&1 || exit 0
+matugen_vars="${XDG_CONFIG_HOME:-$HOME/.config}/matugen/vars.json"
+matugen_args=(image "$img" --mode dark --type scheme-fidelity --prefer saturation)
+if [[ -r "$matugen_vars" ]]; then
+    matugen_args+=(--import-json "$matugen_vars")
+else
+    matugen_args+=(--import-json-string '{"font_mono":"JetBrainsMono Nerd Font"}')
+fi
+matugen "${matugen_args[@]}" </dev/null >/dev/null 2>&1 || exit 0
+sync_sddm_theme
 
 makoctl reload 2>/dev/null || true
 pkill -SIGUSR1 -x kitty 2>/dev/null || true
