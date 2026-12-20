@@ -86,7 +86,14 @@ if ! matugen_out=$(matugen "${matugen_args[@]}" </dev/null 2>&1); then
 fi
 sync_sddm_theme
 
-# 3. Reload целей, которые умеют перечитывать конфиг на лету
+# 3. Reload целей, которые умеют перечитывать конфиг на лету.
+#    Mako при reload заново проигрывает slide старым уведомлениям, поэтому
+#    прошлые уведомления обоев убираем до reload.
+if command -v makoctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    while IFS= read -r id; do
+        [[ -n "$id" ]] && makoctl dismiss -n "$id" -h >/dev/null 2>&1 || true
+    done < <(makoctl list -j 2>/dev/null | jq -r '.[] | select(.app_name == "Обои" or .app_name == "Wall-Random") | .id' 2>/dev/null || true)
+fi
 makoctl reload 2>/dev/null || true
 pkill -SIGUSR1 -x kitty 2>/dev/null || true
 

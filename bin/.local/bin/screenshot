@@ -27,10 +27,32 @@ case "$1" in
         ;;
 esac
 
+notify_saved() {
+    local summary="$1"
+    local icon="$FILE"
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/screenshot-notify"
+    local thumb="$cache_dir/preview.png"
+    local tmp="$cache_dir/.preview.$$.png"
+    local tool=""
+    if command -v magick >/dev/null 2>&1; then
+        tool=magick
+    elif command -v convert >/dev/null 2>&1; then
+        tool=convert
+    fi
+    if [[ -n "$tool" ]] && mkdir -p "$cache_dir" \
+        && "$tool" "$FILE" -thumbnail 64x64 -strip "png:$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$thumb"; then
+        icon="$thumb"
+    else
+        rm -f "$tmp"
+    fi
+    notify-send -i "$icon" -a "Скриншот" "$summary" "Сохранено в буфер и $DIR"
+}
+
 case "$1" in
     area)
         GEOM=$(slurp) || exit 0
-        grim -g "$GEOM" "$FILE" && wl-copy < "$FILE" && notify-send -i "$FILE" -a "Скриншот" "(^_^)b Скриншот области" "Сохранено в буфер и $DIR"
+        grim -g "$GEOM" "$FILE" && wl-copy < "$FILE" && notify_saved "(^_^)b Скриншот области"
         ;;
     window)
         BOX=""
@@ -40,12 +62,12 @@ case "$1" in
         fi
         if [[ -z "$BOX" ]]; then
             GEOM=$(slurp) || exit 0
-            grim -g "$GEOM" "$FILE" && wl-copy < "$FILE" && notify-send -i "$FILE" -a "Скриншот" "(^_^)b Скриншот области" "Сохранено в буфер и $DIR"
+            grim -g "$GEOM" "$FILE" && wl-copy < "$FILE" && notify_saved "(^_^)b Скриншот области"
         else
-            grim -g "$BOX" "$FILE" && wl-copy < "$FILE" && notify-send -i "$FILE" -a "Скриншот" "(^_^)b Скриншот окна" "Сохранено в буфер и $DIR"
+            grim -g "$BOX" "$FILE" && wl-copy < "$FILE" && notify_saved "(^_^)b Скриншот окна"
         fi
         ;;
     full|*)
-        grim "$FILE" && wl-copy < "$FILE" && notify-send -i "$FILE" -a "Скриншот" "(^_^)b Скриншот экрана" "Сохранено в буфер и $DIR"
+        grim "$FILE" && wl-copy < "$FILE" && notify_saved "(^_^)b Скриншот экрана"
         ;;
 esac
