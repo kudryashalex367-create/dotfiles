@@ -74,7 +74,7 @@ usage() {
                           переопределить автоопределение GPU
   --nvidia open|closed|580|470|390
                           драйвер NVIDIA (по умолчанию закрытый под поколение)
-  --lang en|ru            язык интерфейса и шрифт (ru — с кириллицей)
+  --lang en|ru            язык интерфейса (шрифты не меняются)
   --cachy                 подключить репозитории CachyOS, ядро и настройки
   --profile minimal|full  профиль пакетов
   --monitor-only          только настроить мониторы (из графической сессии)
@@ -481,21 +481,6 @@ detect_default_language() {
     esac
 }
 
-language_font_mono() {
-    if [[ "${DOTFILES_LANG:-$(detect_default_language)}" == "ru" ]]; then
-        echo "FiraCode Nerd Font"
-    else
-        echo "JetBrainsMono Nerd Font"
-    fi
-}
-
-language_packages() {
-    if [[ "${DOTFILES_LANG:-$(detect_default_language)}" == "ru" ]]; then
-        echo "ttf-firacode-nerd"
-    fi
-    return 0
-}
-
 choose_language() {
     if [[ -n "$DOTFILES_LANG" ]]; then
         case "$DOTFILES_LANG" in
@@ -512,9 +497,9 @@ choose_language() {
         return 0
     fi
 
-    _section "Язык и шрифт"
-    _option 1 "$default_choice" English "JetBrainsMono Nerd Font"
-    _option 2 "$default_choice" Русский "FiraCode Nerd Font (кириллица)"
+    _section "Язык"
+    _option 1 "$default_choice" English
+    _option 2 "$default_choice" Русский
     read -r -p "$(_prompt "Язык [$default_choice]:")" answer || true
     case "${answer:-$default_choice}" in
         1|en|english) DOTFILES_LANG="en" ;;
@@ -958,7 +943,6 @@ build_official_list() {
         cachy_extra_packages
         branch_packages
         gpu_official_packages
-        language_packages
         if [[ "$PROFILE" == "full" ]]; then full_packages; fi
     } | sort -u
 }
@@ -1536,27 +1520,32 @@ check_repo_configs() {
 }
 
 apply_language_configs() {
-    local mono vars conf
-    mono="$(language_font_mono)"
-    vars="{
-  \"font_mono\": \"$mono\"
+    local vars cur_mono content lang_conf rel
+    vars="$HOME/.config/matugen/vars.json"
+    cur_mono=""
+    if [[ -f "$vars" ]]; then
+        cur_mono="$(sed -n 's/.*"font_mono"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$vars" | head -n1)"
+    fi
+    # Выбранный пользователем шрифт не трогаем. Только старую привязку шрифта
+    # к языку (FiraCode для ru) переводим на шрифт из kitty.conf.
+    if [[ -z "$cur_mono" || "$cur_mono" == "FiraCode Nerd Font" ]]; then
+        content="{
+  \"font_mono\": \"JetBrainsMono Nerd Font\"
 }"
-    write_managed_file "$HOME/.config/matugen/vars.json" "$vars"
-    conf="<?xml version=\"1.0\"?>
-<!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">
-<fontconfig>
-  <alias binding=\"same\">
-    <family>sans-serif</family>
-    <prefer><family>Noto Sans</family></prefer>
-    <default><family>DejaVu Sans</family></default>
-  </alias>
-  <alias binding=\"same\">
-    <family>monospace</family>
-    <prefer><family>$mono</family></prefer>
-    <default><family>Noto Sans Mono</family></default>
-  </alias>
-</fontconfig>"
-    write_managed_file "$HOME/.config/fontconfig/conf.d/60-dotfiles-language.conf" "$conf"
+        write_managed_file "$vars" "$content"
+    fi
+    # Устаревший сгенерированный алиас monospace раньше подменял системный шрифт.
+    lang_conf="$HOME/.config/fontconfig/conf.d/60-dotfiles-language.conf"
+    if [[ -f "$lang_conf" ]]; then
+        if (( DRY_RUN )); then
+            info "dry-run: удалил бы устаревший $lang_conf"
+        else
+            rel="${lang_conf#"$HOME"/}"
+            mkdir -p "$BACKUP_SESSION/$(dirname "$rel")"
+            cp -a "$lang_conf" "$BACKUP_SESSION/$rel" 2>/dev/null || true
+            rm -f "$lang_conf"
+        fi
+    fi
 }
 
 prepare_env_configs() {
@@ -2085,7 +2074,7 @@ print_plan() {
     _section "План установки"
     _field "Окружение" "$(branch_status "$BRANCH")"
     _field "Профиль" "$PROFILE"
-    _field "Язык" "${DOTFILES_LANG:-$(detect_default_language)} ($(language_font_mono))"
+    _field "Язык" "${DOTFILES_LANG:-$(detect_default_language)}"
     _field "GPU" "${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
     if [[ -n "$NVIDIA_DRIVER_PKG" ]]; then _field "NVIDIA" "$(nvidia_driver_label)"; fi
     if (( SKIP_PACKAGES )); then
@@ -2169,7 +2158,7 @@ print_summary() {
     _field "Время" "$(_elapsed_since "$TOTAL_START")"
     _field "$done_label" "${C_GREEN}$DONE${C_RESET} ${UI_SEP} Пропущено: ${C_YELLOW}$SKIPPED${C_RESET} ${UI_SEP} Ошибки: ${C_RED}$FAILED${C_RESET}"
     _field "Окружение" "$(branch_status "$BRANCH") ${UI_SEP} $PROFILE"
-    _field "Язык" "${DOTFILES_LANG:-$(detect_default_language)} ($(language_font_mono))"
+    _field "Язык" "${DOTFILES_LANG:-$(detect_default_language)}"
     _field "GPU" "${GPU_PROFILES[*]} (основной: $GPU_PRIMARY)"
     if [[ -n "$NVIDIA_DRIVER_PKG" ]]; then _field "NVIDIA" "$(nvidia_driver_label)"; fi
     if (( ! DRY_RUN )); then _field "Лог" "$LOG_FILE"; fi

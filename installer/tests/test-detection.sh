@@ -54,14 +54,31 @@ for pair in \
 done
 
 DOTFILES_LANG=ru
-check_eq "ru font" "$(language_font_mono)" "FiraCode Nerd Font"
-check_eq "ru font package" "$(language_packages)" "ttf-firacode-nerd"
-DOTFILES_LANG=en
-check_eq "en font" "$(language_font_mono)" "JetBrainsMono Nerd Font"
-check_eq "en font package" "$(language_packages)" ""
+check_eq "ru official list has no firacode" "$(build_official_list | grep -c '^ttf-firacode-nerd$' || true)" "0"
 DOTFILES_LANG=""
 ASSUME_YES=1 STATE_LANGUAGE=ru choose_language
 check_eq "language from state" "$DOTFILES_LANG" "ru"
+
+lang_tmp="$(mktemp -d)"
+old_home="$HOME"; old_backup="$BACKUP_SESSION"; old_dry="$DRY_RUN"; old_log="$LOG_FILE"
+HOME="$lang_tmp"
+BACKUP_SESSION="$lang_tmp/backup"
+DRY_RUN=0
+LOG_FILE=/dev/null
+mkdir -p "$lang_tmp/.config/matugen" "$lang_tmp/.config/fontconfig/conf.d"
+printf '{\n  "font_mono": "Iosevka Nerd Font"\n}\n' > "$lang_tmp/.config/matugen/vars.json"
+printf '<fontconfig/>\n' > "$lang_tmp/.config/fontconfig/conf.d/60-dotfiles-language.conf"
+apply_language_configs >/dev/null 2>&1 || true
+check_eq "custom font preserved" "$(grep -c 'Iosevka Nerd Font' "$lang_tmp/.config/matugen/vars.json")" "1"
+check_eq "obsolete fontconfig removed" "$([[ -e "$lang_tmp/.config/fontconfig/conf.d/60-dotfiles-language.conf" ]] && echo exists || echo gone)" "gone"
+printf '{\n  "font_mono": "FiraCode Nerd Font"\n}\n' > "$lang_tmp/.config/matugen/vars.json"
+apply_language_configs >/dev/null 2>&1 || true
+check_eq "legacy fira code migrated" "$(grep -c 'JetBrainsMono Nerd Font' "$lang_tmp/.config/matugen/vars.json")" "1"
+rm -f "$lang_tmp/.config/matugen/vars.json"
+apply_language_configs >/dev/null 2>&1 || true
+check_eq "missing font default" "$(grep -c 'JetBrainsMono Nerd Font' "$lang_tmp/.config/matugen/vars.json")" "1"
+HOME="$old_home"; BACKUP_SESSION="$old_backup"; DRY_RUN="$old_dry"; LOG_FILE="$old_log"
+rm -rf "$lang_tmp"
 
 ID=cachyos ID_LIKE=arch
 check_eq "cachyos is arch family" "$(is_arch_family && echo yes)" "yes"

@@ -135,6 +135,18 @@
 
 <img width="1920" height="1080" alt="hyprlock_showcase" src="https://github.com/user-attachments/assets/2c192c7a-f3b1-4991-80c0-3b7fa5958495" />
 
+### (⌐■_■) Центр управления Hub
+
+<img width="1920" height="1080" alt="hub_showcase" src="./screenshots/hub.png" />
+
+### (◕‿◕) Выбор обоев (GTK4)
+
+<img width="1920" height="1080" alt="wall-picker_showcase" src="./screenshots/wall-picker.png" />
+
+### (⌐■_■) Рабочий стол и обои Material You
+
+<img width="1920" height="1080" alt="wallpaper_showcase" src="./screenshots/wallpaper.png" />
+
 ---
 
 <a id="hotkeys"></a>
@@ -256,7 +268,7 @@ cd ~/dotfiles
 ./setup.sh --wallpapers-only
 ```
 
-Язык можно выбрать интерактивно или флагом `--lang en|ru`. Для русского используется шрифт с поддержкой кириллицы (`FiraCode Nerd Font`), для английского — `JetBrainsMono Nerd Font`; выбор применяется к kitty, fuzzel, mako и fontconfig.
+Язык можно выбрать интерактивно или флагом `--lang en|ru`. Выбор языка не меняет шрифты: установщик сохраняет `font_mono` из `~/.config/matugen/vars.json`, а если его нет — создаёт с `JetBrainsMono Nerd Font`; старый сгенерированный `fontconfig`-алиас удаляется.
 
 Полезные флаги: `./setup.sh --help`, `--dry-run`, `--skip-packages`, `--remove-gnome`, `--profile minimal|full`, `--nvidia closed|open|580|470|390`, `--lang en|ru`, `--wallpapers-only`, `--sddm-only`, `--cachy`. Флаг `--remove-gnome` удаляет необязательные компоненты GNOME (оставляя Nautilus), отключает GDM и включает SDDM с темой `sddm-astronaut-theme`.
 
