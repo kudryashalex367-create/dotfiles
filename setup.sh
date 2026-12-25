@@ -850,7 +850,6 @@ full_packages() {
     cat <<'EOF'
 android-tools
 android-udev
-aria2
 gamemode
 steam
 teamspeak3
