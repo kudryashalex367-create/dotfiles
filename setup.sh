@@ -88,6 +88,18 @@ EOF
 
 log() {
     local line="$*" plain="$*"
+    if (( UI_LIVE_TTY && _UI_STEP_LIVE )) && [[ "${_UI_LOG_FORCE:-0}" != 1 ]]; then
+        if [[ "$line" == *$'\033'* ]]; then
+            plain="$(printf '%s' "$line" | sed $'s/\033\\[[0-9;]*[mK]//g')"
+        fi
+        if [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]]; then
+            printf '%s\n' "$plain" >> "$LOG_FILE" 2>/dev/null || true
+        fi
+        if declare -F _ui_step_note >/dev/null 2>&1; then
+            _ui_step_note "$plain"
+        fi
+        return 0
+    fi
     if declare -F _ui_before_log >/dev/null 2>&1; then _ui_before_log; fi
     if [[ "$line" == *$'\033'* ]] && { [[ ! -t 1 ]] || [[ "$LOG_FILE" != /dev/null ]]; }; then
         plain="$(printf '%s' "$line" | sed $'s/\033\\[[0-9;]*[mK]//g')"
@@ -98,14 +110,10 @@ log() {
     fi
 }
 info() {
-    if (( UI_LIVE_TTY && _UI_STEP_LIVE )) && [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]]; then
-        printf '  %s %s\n' "$UI_INFO" "$*" >> "$LOG_FILE" 2>/dev/null || true
-        return 0
-    fi
     log "  ${C_GREY}${UI_INFO}${C_RESET} $*"
 }
 warn() { log "  ${C_YELLOW}${UI_WARN} Внимание${C_RESET} $*"; }
-err() { log "  ${C_RED}${UI_FAIL} Ошибка${C_RESET} $*" >&2; }
+err() { _UI_LOG_FORCE=1 log "  ${C_RED}${UI_FAIL} Ошибка${C_RESET} $*" >&2; }
 die() {
     if (( STEP_START > 0 )); then step_fail "$CURRENT_STEP" >&2; fi
     err "$*"
@@ -163,8 +171,15 @@ _package_list() {
 }
 
 run() {
+    if (( DRY_RUN )); then
+        _command "$*"
+        return 0
+    fi
+    if (( UI_LIVE_TTY && _UI_STEP_LIVE )); then
+        run_quiet "$*" "$@"
+        return $?
+    fi
     _command "$*"
-    (( DRY_RUN )) && return 0
     [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]] && {
         printf '\n[%s] ' "$(date '+%T')"
         printf '%q ' "$@"
@@ -181,8 +196,15 @@ run() {
 
 run_in() {
     local dir="$1"; shift
+    if (( DRY_RUN )); then
+        _command "(cd $dir && $*)"
+        return 0
+    fi
+    if (( UI_LIVE_TTY && _UI_STEP_LIVE )); then
+        run_quiet "(cd $dir) $*" env -C "$dir" "$@"
+        return $?
+    fi
     _command "(cd $dir && $*)"
-    (( DRY_RUN )) && return 0
     [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]] && {
         printf '\n[%s] (cd %q && ' "$(date '+%T')" "$dir"
         printf '%q ' "$@"
@@ -203,6 +225,10 @@ run_root() {
         return 0
     fi
     sudo -v || die "не удалось получить sudo"
+    if (( UI_LIVE_TTY && _UI_STEP_LIVE )); then
+        run_quiet "sudo $*" sudo "$@"
+        return $?
+    fi
     run sudo "$@"
 }
 
@@ -1147,8 +1173,10 @@ is_cachy_package() {
 
 validate_official_packages() {
     local -a pkgs=("$@") missing=()
-    local p
+    local p total=${#pkgs[@]} idx=0
     for p in "${pkgs[@]}"; do
+        idx=$((idx + 1))
+        _ui_step_note "проверяю пакеты: $idx/$total"
         if (( CACHY )) && is_cachy_package "$p" && ! cachy_repo_enabled; then
             continue
         fi
@@ -1256,8 +1284,10 @@ ensure_aur_helper() {
 
 check_aur_names() {
     local -a pkgs=("$@") missing=()
-    local p out
+    local p out total=${#pkgs[@]} idx=0
     for p in "${pkgs[@]}"; do
+        idx=$((idx + 1))
+        _ui_step_note "проверяю AUR: $idx/$total"
         out="$(curl -g -fsS --max-time 15 "https://aur.archlinux.org/rpc/v5/info?arg[]=$p" 2>/dev/null)" || return 2
         printf '%s' "$out" | jq -e '.resultcount > 0' >/dev/null 2>&1 || missing+=("$p")
     done
@@ -1383,7 +1413,11 @@ stow_deploy() {
 
         if [[ "$mode" == "unstow" ]]; then
             if (( DRY_RUN )); then
-                stow -n -v "${stow_args[@]}" -D "$p"
+                if (( UI_LIVE_TTY )); then
+                    stow -n -v "${stow_args[@]}" -D "$p" >/dev/null 2>&1 || true
+                else
+                    stow -n -v "${stow_args[@]}" -D "$p"
+                fi
             else
                 run_quiet "Снятие ссылок: $p" stow "${stow_args[@]}" -D "$p" || warn "не удалось удалить ссылки пакета $p"
             fi
@@ -1404,7 +1438,11 @@ stow_deploy() {
         done < <(find "$dir/$p" -type f -print0)
 
         if (( DRY_RUN )); then
-            stow -n -v "${stow_args[@]}" -R "$p"
+            if (( UI_LIVE_TTY )); then
+                stow -n -v "${stow_args[@]}" -R "$p" >/dev/null 2>&1 || true
+            else
+                stow -n -v "${stow_args[@]}" -R "$p"
+            fi
         else
             run_quiet "Stow: $p" stow "${stow_args[@]}" -R "$p" || {
                 (( STOW_BACKED_UP )) && err "конфликты сохранены в $bk"
@@ -1445,6 +1483,9 @@ write_managed_file() {
     local path="$1" content="$2"
     if (( DRY_RUN )); then
         info "dry-run: записал бы $path:"
+        if (( UI_LIVE_TTY && _UI_STEP_LIVE )); then
+            return 0
+        fi
         printf '%s\n' "$content" | sed 's/^/  /'
         return 0
     fi
@@ -1749,7 +1790,13 @@ maybe_configure_monitors() {
         info "после входа в сессию выполните: $REPO_DIR/setup.sh --monitor-only"
         return 0
     fi
-    if configure_monitors; then
+    if (( UI_LIVE_TTY && _UI_STEP_LIVE && ! ASSUME_YES )); then
+        _ui_status_clear
+        _UI_STEP_LIVE=0
+    fi
+    local mon_rc=0
+    configure_monitors || mon_rc=$?
+    if (( mon_rc == 0 )); then
         MONITORS_DEFERRED=0
         if (( DRY_RUN )); then step_done "мониторы: настройка запланирована"; else step_done "мониторы настроены"; fi
     else

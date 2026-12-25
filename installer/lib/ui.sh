@@ -214,6 +214,8 @@ _UI_STATUS_BLOCK=()
 _UI_STEP_LIVE=0
 _UI_STEP_TITLE=""
 _UI_STEP_NUM=""
+_UI_STEP_NOTE=""
+_UI_STEP_FRAME=0
 
 _ui_progress_reset() {
     _UI_P_ENGINE="${1:-generic}"
@@ -641,7 +643,7 @@ _ui_progress_render() {
     frame="${UI_FRAMES[_UI_STREAM_FRAME]}"
     phase="$_UI_P_PHASE"
     count="$(_ui_progress_count)"
-    line="  ${C_VIOLET}${frame}${C_RESET} ${label}"
+    line="  ${C_VIOLET}${frame}${C_RESET} ${C_BOLD}${label}${C_RESET}"
     if [[ -n "$phase" ]]; then
         line+=" ${C_DIM}—${C_RESET} $phase"
     fi
@@ -675,10 +677,10 @@ _ui_progress_render() {
             fi
         fi
         if [[ -n "$active_live" ]]; then
-            out="${C_BOLD}${active_live}${C_RESET}${out:+ ${UI_SEP} }$out"
+            out="${C_GREY}${active_live}${C_RESET}${out:+ ${UI_SEP} }$out"
         fi
     fi
-    _UI_STATUS_BLOCK+=("    $out")
+    _UI_STATUS_BLOCK+=("    ${C_DIM}$(_ui_strip_ansi "$out")${C_RESET}")
 
     _ui_status_draw_block
 }
@@ -723,7 +725,7 @@ ui__stream_filter() {
     _ui_progress_reset "$engine" "$label" "$hint"
     _UI_STREAM_FRAME=0
     _UI_STREAM_START=$SECONDS
-    _UI_STATUS_SHOWN=0
+    _ui_status_clear
     while :; do
         line=""
         if IFS= read -r -t 0.2 line; then
@@ -769,6 +771,8 @@ ui_stream_run() {
     "$@" 2>&1 | tr '\r' '\n' | ui__stream_filter "$engine" "$label" "$tmp" "$hint"
     rc=${PIPESTATUS[0]}
     set -e
+    _UI_STATUS_SHOWN=0
+    _UI_STATUS_BLOCK=()
     return "$rc"
 }
 
@@ -790,16 +794,34 @@ _spinner() {
 }
 
 # ── шаги и прогресс ────────────────────────────────────────────────────────
+_ui_step_draw() {
+    local frame note
+    (( UI_LIVE_TTY )) || return 0
+    frame="${UI_FRAMES[_UI_STEP_FRAME]}"
+    _UI_STATUS_BLOCK=("  ${C_VIOLET}${frame}${C_RESET} ${C_BOLD}${_UI_STEP_TITLE}${C_RESET} ${C_GREY}${_UI_STEP_NUM}${C_RESET}")
+    note="${_UI_STEP_NOTE:-выполняется…}"
+    _UI_STATUS_BLOCK+=("    ${C_DIM}${note}${C_RESET}")
+    _ui_status_draw_block
+}
+
+_ui_step_note() {
+    (( UI_LIVE_TTY && _UI_STEP_LIVE )) || return 0
+    _UI_STEP_NOTE="$1"
+    _UI_STEP_FRAME=$(( (_UI_STEP_FRAME + 1) % ${#UI_FRAMES[@]} ))
+    _ui_step_draw
+}
+
 step() {
     STEP=$((STEP + 1))
     CURRENT_STEP="$*"
     STEP_START=$(_now)
-    if (( UI_LIVE_TTY && !DRY_RUN && !VERBOSE )); then
+    if (( UI_LIVE_TTY && !VERBOSE )); then
         _UI_STEP_LIVE=1
         _UI_STEP_TITLE="$*"
         _UI_STEP_NUM="${STEP}/${TOTAL_STEPS}"
-        _UI_STATUS_BLOCK=("  ${C_BOLD}${UI_STEP} ${_UI_STEP_TITLE}${C_RESET}  ${C_GREY}${_UI_STEP_NUM}${C_RESET}")
-        _ui_status_draw_block
+        _UI_STEP_NOTE=""
+        _UI_STEP_FRAME=0
+        _ui_step_draw
         return 0
     fi
     log ""
@@ -811,6 +833,7 @@ _progress() {
     local bar_width=$((UI_COLS - 12))
     (( bar_width > 32 )) && bar_width=32
     if (( ! UI_TTY || bar_width < 6 )) || [[ ! -t 1 ]]; then return 0; fi
+    (( UI_LIVE_TTY )) && return 0
     (( pct > 100 )) && pct=100
     filled=$((pct * bar_width / 100)); empty=$((bar_width - filled))
     printf -v filled_bar '%*s' "$filled" ''
@@ -825,11 +848,12 @@ _step_result() {
     el="$(_elapsed_since "$STEP_START")"
     STEP_RESULTS+=("$status|$name|$el")
     PROCESSED=$((PROCESSED + 1))
-    if (( UI_LIVE_TTY && !DRY_RUN && !VERBOSE )) && [[ "$status" != "fail" ]]; then
+    if (( UI_LIVE_TTY && !VERBOSE )) && [[ "$status" != "fail" ]]; then
         _ui_status_clear
         _UI_STEP_LIVE=0
         _UI_STEP_TITLE=""
         _UI_STEP_NUM=""
+        _UI_STEP_NOTE=""
         STEP_START=0
         return 0
     fi
@@ -837,6 +861,7 @@ _step_result() {
     _UI_STEP_LIVE=0
     _UI_STEP_TITLE=""
     _UI_STEP_NUM=""
+    _UI_STEP_NOTE=""
     log "  ${color}${icon}${C_RESET} $text ${C_DIM}${UI_SEP} ${el}${C_RESET}"
     STEP_START=0
     _progress

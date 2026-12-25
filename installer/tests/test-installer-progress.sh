@@ -250,7 +250,37 @@ check_contains "tty compact block active pct" "$compact_out" "a 25%, b 50%"
 check_contains "tty compact block speed" "$compact_out" "1.5MiB/s"
 check_contains "tty compact block eta" "$compact_out" "осталось 00:10"
 check_contains "tty compact block total" "$compact_out" "всего скачать 123.45MiB"
+
+# во время обычного шага под заголовком идёт живая строка действия
+_UI_STEP_LIVE=1
+_UI_STEP_TITLE="Официальные пакеты"
+_UI_STEP_NUM="3/9"
+_UI_STEP_NOTE=""
+_UI_STATUS_SHOWN=0
+_ui_step_note "проверяю пакеты: 12/87" 2>/dev/null
+check_eq "tty step note max 2 lines" "${#_UI_STATUS_BLOCK[@]}" "2"
+note_out="$(printf '%s\n' "${_UI_STATUS_BLOCK[@]}" | sed $'s/\033\\[[0-9;]*[mK]//g')"
+check_contains "tty step note title" "$note_out" "Официальные пакеты"
+check_contains "tty step note action" "$note_out" "проверяю пакеты: 12/87"
 _UI_STEP_LIVE=0
+
+# ── live-поток затирает заголовок этапа, а не дописывает прогресс рядом ─────
+stage_err="$WORK/stage-title.err"
+: > "$stage_err"
+UI_LIVE_TTY=1
+UI_TTY=1
+UI_UTF8=1
+UI_COLS=80
+LOG_FILE=/dev/null
+_UI_STATUS_SHOWN=0
+_UI_STATUS_BLOCK=("  step-title")
+_ui_status_draw_block 2> "$stage_err"
+ui_stream_run pacman "Установка" "$WORK/stage.raw" 5 bash -c '
+printf " a-1-1-x86_64 25%% 1.0MiB/s 00:10 [##--]\r"
+' 2>> "$stage_err" >/dev/null
+stage_out="$(cat "$stage_err")"
+check_contains "stream clears step title before draw" "$stage_out" $'  step-title\r\033[K'
+check_eq "stream resets status after finish" "$_UI_STATUS_SHOWN" "0"
 UI_LIVE_TTY=0
 UI_TTY=0
 
