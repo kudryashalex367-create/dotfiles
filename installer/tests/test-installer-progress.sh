@@ -138,8 +138,13 @@ check_eq "pacman hooks done" "$_UI_P_DONE/$_UI_P_TOTAL" "5/5"
 check_eq "pacman hooks phase" "$_UI_P_PHASE" "завершение"
 
 _ui_progress_reset apt "apt" 0
-_ui_progress_feed 'Get:1 http://example foo 1.0 [10 kB]'
+_ui_progress_feed 'Get:1 http://example bookworm InRelease [3 kB]'
+check_eq "apt release no package" "$(_ui_progress_active_text)" ""
+_ui_progress_feed 'Get:1 http://example bookworm/main amd64 foo 1.0 [10 kB]'
 check_eq "apt fetch phase" "$_UI_P_PHASE" "загрузка"
+check_eq "apt fetch active" "$(_ui_progress_active_text)" "foo"
+_ui_progress_feed 'Preparing to unpack .../bar_2.0_amd64.deb ...'
+check_eq "apt prepare active" "$(_ui_progress_active_text)" "bar"
 _ui_progress_feed 'Unpacking foo (1.0) ...'
 check_eq "apt unpack active" "$(_ui_progress_active_text)" "foo"
 _ui_progress_feed 'Setting up foo (1.0) ...'
@@ -148,6 +153,9 @@ _ui_progress_feed 'Setting up bar (2.0) ...'
 check_eq "apt setup phase" "$_UI_P_PHASE" "настройка"
 check_eq "apt done count" "$_UI_P_DONE" "2"
 check_eq "apt setup active" "$(_ui_progress_active_text)" "bar"
+_ui_progress_feed 'Processing triggers for man-db (2.11) ...'
+check_eq "apt triggers phase" "$_UI_P_PHASE" "завершение"
+check_eq "apt triggers clear active" "$(_ui_progress_active_text)" ""
 
 _ui_progress_reset git "clone" 0
 _ui_progress_feed 'Cloning into x...'
@@ -247,9 +255,24 @@ check_eq "tty compact block max 2 lines" "${#_UI_STATUS_BLOCK[@]}" "2"
 compact_out="$(printf '%s\n' "${_UI_STATUS_BLOCK[@]}" | sed $'s/\033\\[[0-9;]*[mK]//g')"
 check_contains "tty compact block label" "$compact_out" "Установка пакетов"
 check_contains "tty compact block active pct" "$compact_out" "a 25%, b 50%"
+check_contains "tty compact block package label" "$compact_out" "пакеты a 25%, b 50%"
 check_contains "tty compact block speed" "$compact_out" "1.5MiB/s"
 check_contains "tty compact block eta" "$compact_out" "осталось 00:10"
 check_contains "tty compact block total" "$compact_out" "всего скачать 123.45MiB"
+
+# узкий терминал: название шага укорачивается, но этап, счётчик и пакет видны
+UI_COLS=42
+_ui_progress_reset apt "Установка пакетов Termux (15)" 5
+_ui_progress_feed 'Setting up ffmpeg (1.0) ...'
+_UI_STREAM_FRAME=0
+_ui_progress_render "Установка пакетов Termux (15)" 12 2>/dev/null
+narrow_out="$(printf '%s\n' "${_UI_STATUS_BLOCK[@]}" | sed $'s/\033\\[[0-9;]*[mK]//g')"
+narrow_first="${narrow_out%%$'\n'*}"
+check_contains "narrow keeps phase" "$narrow_out" "настройка"
+check_contains "narrow keeps count" "$narrow_out" "1/5"
+check_contains "narrow keeps package" "$narrow_out" "пакет ffmpeg"
+check_eq "narrow first line fits" "$(( ${#narrow_first} <= UI_COLS ))" "1"
+UI_COLS=80
 
 # во время обычного шага под заголовком идёт живая строка действия
 _UI_STEP_LIVE=1

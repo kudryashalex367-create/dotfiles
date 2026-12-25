@@ -276,7 +276,7 @@ _ui_progress_active_add() {
 _ui_progress_active_replace() {
     local name="$1"
     _UI_P_ACTIVE=()
-    [[ -n "$name" ]] && _UI_P_ACTIVE+=("$name")
+    if [[ -n "$name" ]]; then _UI_P_ACTIVE+=("$name"); fi
 }
 
 _ui_progress_active_remove() {
@@ -310,6 +310,17 @@ _ui_progress_active_text() {
     printf '%s' "$joined"
 }
 
+_ui_progress_active_labeled() {
+    local active
+    active="$(_ui_progress_active_text)"
+    [[ -n "$active" ]] || return 0
+    if (( ${#_UI_P_ACTIVE[@]} == 1 )); then
+        printf 'пакет %s' "$active"
+    else
+        printf 'пакеты %s' "$active"
+    fi
+}
+
 _ui_progress_detail() {
     local -a parts=()
     local active out="" p
@@ -319,7 +330,7 @@ _ui_progress_detail() {
     elif (( _UI_P_DONE > 0 )); then
         parts+=("$_UI_P_DONE")
     fi
-    active="$(_ui_progress_active_text)"
+    active="$(_ui_progress_active_labeled)"
     [[ -n "$active" ]] && parts+=("$active")
     [[ -n "$_UI_P_PCT" ]] && parts+=("$_UI_P_PCT")
     [[ -n "$_UI_P_SPEED" ]] && parts+=("$_UI_P_SPEED")
@@ -443,9 +454,23 @@ _ui_progress_feed_pacman() {
 }
 
 _ui_progress_feed_apt() {
-    local line="$1" pkg up newly removed
-    if [[ "$line" =~ ^Get: ]] || [[ "$line" =~ ^(Hit|Ign): ]]; then
+    local line="$1" pkg up newly removed clean ver
+    local -a toks=()
+    if [[ "$line" =~ ^(Hit|Ign): ]]; then
         _ui_progress_set_phase "загрузка"
+        return 0
+    fi
+    if [[ "$line" =~ ^Get: ]]; then
+        _ui_progress_set_phase "загрузка"
+        clean="${line% \[*}"
+        read -r -a toks <<< "$clean"
+        if (( ${#toks[@]} >= 2 )); then
+            ver="${toks[${#toks[@]}-1]}"
+            pkg="${toks[${#toks[@]}-2]}"
+            if [[ "$ver" =~ ^[0-9] && "$pkg" =~ ^[A-Za-z0-9][A-Za-z0-9+._-]*$ ]]; then
+                _ui_progress_active_replace "$pkg"
+            fi
+        fi
         return 0
     fi
     if [[ "$line" =~ ^(Reading\ package\ lists|Building\ dependency\ tree|Reading\ state\ information) ]]; then
@@ -486,6 +511,14 @@ _ui_progress_feed_apt() {
     fi
     if [[ "$line" =~ ^Preparing\ to\ unpack ]]; then
         _ui_progress_set_phase "распаковка"
+        if [[ "$line" =~ /([^/[:space:]_]+)_[^/[:space:]]*\.deb ]]; then
+            _ui_progress_active_replace "${BASH_REMATCH[1]}"
+        fi
+        return 0
+    fi
+    if [[ "$line" =~ ^Processing\ triggers ]]; then
+        _ui_progress_set_phase "завершение"
+        _ui_progress_active_replace ""
         return 0
     fi
     if [[ "$line" =~ ^Fetched[[:space:]]+([0-9.]+[[:space:]]*[KMG]?B) ]]; then
@@ -655,6 +688,7 @@ _ui_progress_active_live() {
 
 _ui_progress_render() {
     local label="$1" elapsed="${2:-0}" frame phase count line out="" active_live="" have_pkg_pct=0 active
+    local plain_label suffix suffix_plain max_label
     local -a parts=()
     (( UI_LIVE_TTY )) || return 0
     _UI_STATUS_BLOCK=()
@@ -662,11 +696,28 @@ _ui_progress_render() {
     frame="${UI_FRAMES[_UI_STREAM_FRAME]}"
     phase="$_UI_P_PHASE"
     count="$(_ui_progress_count)"
-    line="  ${C_VIOLET}${frame}${C_RESET} ${C_BOLD}${label}${C_RESET}"
+    suffix=""
+    suffix_plain=""
     if [[ -n "$phase" ]]; then
-        line+=" ${C_DIM}—${C_RESET} $phase"
+        suffix+=" ${C_DIM}—${C_RESET} $phase"
+        suffix_plain+=" — $phase"
     fi
-    [[ -n "$count" ]] && line+=" ${C_DIM}${UI_SEP}${C_RESET} $count"
+    if [[ -n "$count" ]]; then
+        suffix+=" ${C_DIM}${UI_SEP}${C_RESET} $count"
+        suffix_plain+=" ${UI_SEP} $count"
+    fi
+    # Длинное название этапа укорачиваем, чтобы этап и счётчик всегда оставались видны.
+    max_label=$((UI_COLS - 4 - ${#suffix_plain}))
+    (( max_label < 6 )) && max_label=6
+    plain_label="$label"
+    if (( ${#plain_label} > max_label )); then
+        if (( UI_UTF8 )); then
+            plain_label="${plain_label:0:max_label - 1}…"
+        else
+            plain_label="${plain_label:0:max_label - 3}..."
+        fi
+    fi
+    line="  ${C_VIOLET}${frame}${C_RESET} ${C_BOLD}${plain_label}${C_RESET}${suffix}"
     _UI_STATUS_BLOCK+=("$line")
 
     for active in "${_UI_P_ACTIVE[@]}"; do
@@ -683,23 +734,16 @@ _ui_progress_render() {
 
     active_live="$(_ui_progress_active_live)"
     if [[ -n "$active_live" ]]; then
-        local plain avail maxw=$((UI_COLS - 5))
-        plain="$(_ui_strip_ansi "$out")"
-        avail=$((maxw - ${#plain} - 3))
-        if (( avail < 6 )); then
-            active_live=""
-        elif (( ${#active_live} > avail )); then
-            if (( UI_UTF8 )); then
-                active_live="${active_live:0:avail - 1}…"
-            else
-                active_live="${active_live:0:avail - 3}..."
-            fi
+        if (( ${#_UI_P_ACTIVE[@]} == 1 )); then
+            active_live="пакет $active_live"
+        else
+            active_live="пакеты $active_live"
         fi
-        if [[ -n "$active_live" ]]; then
-            out="${C_GREY}${active_live}${C_RESET}${out:+ ${UI_SEP} }$out"
-        fi
+        out="${active_live}${out:+ ${UI_SEP} }$(_ui_strip_ansi "$out")"
+    else
+        out="$(_ui_strip_ansi "$out")"
     fi
-    _UI_STATUS_BLOCK+=("    ${C_DIM}$(_ui_strip_ansi "$out")${C_RESET}")
+    _UI_STATUS_BLOCK+=("    ${C_DIM}${out}${C_RESET}")
 
     local sig="${_UI_STATUS_BLOCK[*]}"
     if (( _UI_STATUS_SHOWN )) && [[ "$sig" == "$_UI_LAST_RENDER_SIG" ]]; then
