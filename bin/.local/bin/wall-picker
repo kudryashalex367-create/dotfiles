@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 
+SCRIPT_DIR="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
 WALL_DIR="$HOME/wallpapers"
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
+THUMB_DIR="$STATE_DIR/thumbs"
 PALETTE_PENDING="$STATE_DIR/palette-pending"
 PALETTE_DONE="$STATE_DIR/palette-done"
 PALETTE_LOCK="$STATE_DIR/palette-runner.lock"
@@ -65,21 +67,112 @@ detect_max_hz() {
 }
 WALL_FPS=$(detect_max_hz)
 
-# Проверяем наличие картинок (одним проходом, без подпроцессов на каждый файл)
-IMAGES=$(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.webp" \) -printf '%f\n' | sort)
+# Список картинок (одним проходом, без подпроцессов на каждый файл)
+FILES=()
+while IFS= read -r -d '' f; do
+    FILES+=("$f")
+done < <(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.webp" \) -print0 2>/dev/null | sort -z)
 
-if [ -z "$IMAGES" ]; then
+if (( ${#FILES[@]} == 0 )); then
     notify-send -a "Обои" "(╥﹏╥) Папка пуста" "Закиньте картинки в ~/wallpapers!"
     exit 0
 fi
 
-# Вызываем Fuzzel в режиме dmenu
-SELECTED=$(echo "$IMAGES" | fuzzel -d -p "󰸉 Обои ❯ " -w 35 -l 10)
+# ── выбор: GTK4-сетка с крупными превью, fallback — Fuzzel ──────────────────
+# GTK4/PyGObject уже есть в системе (Nautilus/GTK-приложения), но не жёсткая
+# зависимость: если их нет или окно не запустилось, работает старый Fuzzel.
+FULL_PATH=""
+GTK_UI="$SCRIPT_DIR/wall-picker-ui"
+if [[ -x "$GTK_UI" ]] && command -v python3 >/dev/null 2>&1 \
+    && python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Gdk", "4.0"); from gi.repository import Gtk, Gdk' >/dev/null 2>&1; then
+    if FULL_PATH=$("$GTK_UI" "$WALL_DIR"); then
+        [[ -n "$FULL_PATH" ]] || exit 0
+    else
+        FULL_PATH=""
+    fi
+fi
+
+if [[ -z "$FULL_PATH" ]]; then
+# ── fallback: миниатюры и Fuzzel ────────────────────────────────────────────
+# Fuzzel читает PNG/SVG по абсолютному пути из Rofi-протокола dmenu
+# (`\0icon\x1f<путь>`). Делаем кэш 64x64 в фоне, чтобы список открывался сразу;
+# если конвертера нет или файл не читается — строка просто без иконки.
+make_thumb() {
+    local src="$1" dest="$2" tmp="${2}.tmp.$$.png"
+    rm -f "${dest}.fail"
+    if [[ ! -s "$dest" ]]; then
+        if command -v magick >/dev/null 2>&1; then
+            nice -n 10 timeout 10 magick "${src}[0]" -define jpeg:size=128x128 \
+                -thumbnail '64x64^' -gravity center -extent 64x64 "$tmp" >/dev/null 2>&1 || true
+        elif command -v convert >/dev/null 2>&1; then
+            nice -n 10 timeout 10 convert "${src}[0]" -define jpeg:size=128x128 \
+                -thumbnail '64x64^' -gravity center -extent 64x64 "$tmp" >/dev/null 2>&1 || true
+        elif command -v ffmpeg >/dev/null 2>&1; then
+            nice -n 10 timeout 10 ffmpeg -loglevel error -y -i "$src" \
+                -vf 'scale=64:64:force_original_aspect_ratio=increase,crop=64:64' \
+                -frames:v 1 "$tmp" >/dev/null 2>&1 || true
+        fi
+        if [[ -s "$tmp" ]]; then
+            mv -f "$tmp" "$dest" 2>/dev/null || true
+        else
+            rm -f "$tmp" 2>/dev/null || true
+            : > "${dest}.fail" 2>/dev/null || true
+        fi
+    fi
+}
+export -f make_thumb
+
+mkdir -p "$THUMB_DIR" 2>/dev/null || true
+THUMBS=()
+JOB_INPUT=()
+for f in "${FILES[@]}"; do
+    name="${f##*/}"
+    meta=$(stat -c '%Y:%s' -- "$f" 2>/dev/null || echo 0)
+    key=$(printf '%s|%s' "$name" "$meta" | cksum | awk '{print $1 "_" $2}')
+    thumb="$THUMB_DIR/$key.png"
+    THUMBS+=("$thumb")
+    if [[ ! -s "$thumb" && ! -e "${thumb}.fail" ]]; then
+        rm -f "${thumb}.fail" 2>/dev/null || true
+        JOB_INPUT+=("$f" "$thumb")
+    fi
+done
+
+if (( ${#JOB_INPUT[@]} > 0 )) && command -v timeout >/dev/null 2>&1; then
+    jobs_n=$(nproc 2>/dev/null || echo 2)
+    (( jobs_n < 1 )) && jobs_n=1
+    (( jobs_n > 8 )) && jobs_n=8
+    printf '%s\0' "${JOB_INPUT[@]}" | xargs -0 -r -n 2 -P "$jobs_n" \
+        bash -c 'make_thumb "$1" "$2"' _ >/dev/null 2>&1 &
+fi
+
+# Fuzzel читает stdin потоково: окно открывается сразу, строки с готовыми
+# миниатюрами досыпаются по мере готовности (кэшированные — мгновенно).
+SELECTED_IDX=$(
+    for i in "${!FILES[@]}"; do
+        thumb="${THUMBS[$i]}"
+        if [[ ! -s "$thumb" && ! -e "${thumb}.fail" ]]; then
+            tries=0
+            while [[ ! -s "$thumb" && ! -e "${thumb}.fail" && $tries -lt 150 ]]; do
+                sleep 0.02
+                tries=$((tries + 1))
+            done
+        fi
+        name="${FILES[$i]##*/}"
+        if [[ -s "$thumb" ]]; then
+            printf '%s\0icon\x1f%s\n' "$name" "$thumb"
+        else
+            printf '%s\n' "$name"
+        fi
+    done | fuzzel -d --index --only-match -p "󰸉 Обои ❯ " -w 40 -l 10 2>/dev/null || true
+)
 
 # Если нажали Escape — выходим
-[ -z "$SELECTED" ] && exit 0
+[[ -z "$SELECTED_IDX" || ! "$SELECTED_IDX" =~ ^[0-9]+$ ]] && exit 0
+FULL_PATH="${FILES[$SELECTED_IDX]:-}"
+[[ -n "$FULL_PATH" && -f "$FULL_PATH" ]] || exit 0
+fi
 
-FULL_PATH="$WALL_DIR/$SELECTED"
+[[ -n "$FULL_PATH" && -f "$FULL_PATH" ]] || exit 0
 
 # Запуск демона awww, если не запущен (ждём готовности вместо фиксированного sleep)
 if ! pgrep -x "awww-daemon" > /dev/null; then

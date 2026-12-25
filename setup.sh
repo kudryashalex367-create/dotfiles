@@ -158,6 +158,11 @@ _package_list() {
 run() {
     _command "$*"
     (( DRY_RUN )) && return 0
+    [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]] && {
+        printf '\n[%s] ' "$(date '+%T')"
+        printf '%q ' "$@"
+        printf '\n'
+    } >> "$LOG_FILE" 2>/dev/null || true
     local rc=0
     set +e
     "$@" 2>&1 | tee -a "$LOG_FILE"
@@ -171,6 +176,11 @@ run_in() {
     local dir="$1"; shift
     _command "(cd $dir && $*)"
     (( DRY_RUN )) && return 0
+    [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]] && {
+        printf '\n[%s] (cd %q && ' "$(date '+%T')" "$dir"
+        printf '%q ' "$@"
+        printf ')\n'
+    } >> "$LOG_FILE" 2>/dev/null || true
     local rc=0
     set +e
     ( cd "$dir" && "$@" ) 2>&1 | tee -a "$LOG_FILE"
@@ -204,20 +214,18 @@ run_quiet() {
         run "$@"
         return $?
     fi
-    info "$label"
-    { printf '\n[%s] ' "$label"; printf '%q ' "$@"; printf '\n'; } >> "$LOG_FILE"
-    local tmp rc pid
+    { printf '\n[%s] ' "$label"; printf '%q ' "$@"; printf '\n'; } >> "$LOG_FILE" 2>/dev/null || true
+    local tmp engine rc=0
     tmp="$(mktemp)"
-    set +e
-    "$@" >"$tmp" 2>&1 &
-    pid=$!
-    if (( UI_TTY && UI_COLS >= 24 )) && [[ -t 2 && -n "$C_CYAN" ]]; then
-        _spinner "$pid" "$label"
+    engine="$(_ui_detect_engine "$@")"
+    if (( ! UI_LIVE_TTY )); then
+        log "  ${C_GREY}${UI_INFO}${C_RESET} $label"
     fi
-    wait "$pid"
-    rc=$?
-    set -e
-    cat "$tmp" >> "$LOG_FILE" 2>/dev/null || true
+    if ui_stream_run "$engine" "$label" "$tmp" "${UI_STREAM_TOTAL_HINT:-0}" "$@"; then
+        rc=0
+    else
+        rc=$?
+    fi
     if (( rc != 0 )); then
         err "$label: код $rc"
         if [[ -s "$tmp" ]]; then
@@ -302,9 +310,9 @@ init_logging() {
         LOG_FILE="/dev/null"
         return
     fi
-    mkdir -p "$STATE_DIR/logs"
-    LOG_FILE="$STATE_DIR/logs/setup-$(date +%F_%H%M%S).log"
-    printf 'setup.sh: %s\n' "$(date '+%F %T %Z')" > "$LOG_FILE"
+    LOG_FILE="${DOTFILES_SETUP_LOG:-${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles-setup.log}"
+    mkdir -p "$(dirname -- "$LOG_FILE")" 2>/dev/null || true
+    printf 'setup.sh: %s\n' "$(date '+%F %T %Z')" > "$LOG_FILE" 2>/dev/null || LOG_FILE="/dev/null"
 }
 
 is_cachyos() {
@@ -983,9 +991,9 @@ ensure_cachy_repos() {
     fi
 
     if ! pacman-key --list-keys "$CACHY_KEY" >/dev/null 2>&1; then
-        run_root pacman-key --recv-keys "$CACHY_KEY" --keyserver keyserver.ubuntu.com \
+        run_root_quiet "Получение ключа CachyOS" pacman-key --recv-keys "$CACHY_KEY" --keyserver keyserver.ubuntu.com \
             || die "не удалось получить ключ CachyOS"
-        run_root pacman-key --lsign-key "$CACHY_KEY" || die "не удалось подписать ключ CachyOS"
+        run_root_quiet "Подпись ключа CachyOS" pacman-key --lsign-key "$CACHY_KEY" || die "не удалось подписать ключ CachyOS"
     fi
 
     local p missing=0
@@ -993,7 +1001,7 @@ ensure_cachy_repos() {
         pacman -Qq "$p" >/dev/null 2>&1 || missing=1
     done
     if (( missing )); then
-        run_root pacman -U --noconfirm "${CACHY_BOOTSTRAP_URLS[@]}" \
+        run_root_quiet "Установка keyring/mirrorlist CachyOS" pacman -U --noconfirm "${CACHY_BOOTSTRAP_URLS[@]}" \
             || die "не удалось установить keyring/mirrorlist CachyOS"
     fi
 
@@ -1006,6 +1014,87 @@ ensure_cachy_repos() {
     run_root tee "$PACMAN_CONF" < "$tmp" >/dev/null || die "не удалось записать $PACMAN_CONF"
     rm -f "$tmp"
     info "CachyOS репозитории подключены ($isa)"
+}
+
+_cpu_threads() {
+    local n="${DOTFILES_TEST_CPU_THREADS:-}"
+    if [[ -z "$n" ]]; then
+        n="$(nproc --all 2>/dev/null || nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+    fi
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || n=1
+    printf '%s' "$n"
+}
+
+_pacman_parallel_value() {
+    local conf="$1"
+    awk '
+        /^\[/ { in_opts = ($0 == "[options]") }
+        in_opts && /^[[:space:]]*ParallelDownloads[[:space:]]*=/ {
+            sub(/^[^=]*=[[:space:]]*/, "")
+            sub(/#.*/, "")
+            gsub(/[[:space:]]/, "")
+            print
+            exit
+        }
+    ' "$conf" 2>/dev/null
+}
+
+ensure_parallel_downloads() {
+    local conf="${PACMAN_CONF:-/etc/pacman.conf}"
+    [[ -f "$conf" ]] || { warn "pacman.conf не найден: $conf"; return 0; }
+    local threads current tmp
+    threads="$(_cpu_threads)"
+    current="$(_pacman_parallel_value "$conf")"
+
+    if [[ -n "$current" && "$current" != "5" ]]; then
+        info "ParallelDownloads = $current (оставляю пользовательское значение)"
+        return 0
+    fi
+    if [[ "$current" == "$threads" ]]; then
+        info "ParallelDownloads уже $threads"
+        return 0
+    fi
+    if (( DRY_RUN )); then
+        info "dry-run: ParallelDownloads = $threads (по числу логических потоков CPU)"
+        return 0
+    fi
+
+    tmp="$(mktemp)"
+    if [[ -z "$current" ]]; then
+        awk -v threads="$threads" '
+            BEGIN { done = 0 }
+            /^\[options\][[:space:]]*$/ {
+                print
+                print "ParallelDownloads = " threads
+                done = 1
+                next
+            }
+            { print }
+            END { if (!done) print "ParallelDownloads = " threads }
+        ' "$conf" > "$tmp"
+    else
+        awk -v threads="$threads" '
+            BEGIN { in_opts = 0; done = 0 }
+            /^\[options\][[:space:]]*$/ { in_opts = 1; print; next }
+            /^\[/ { in_opts = 0; print; next }
+            in_opts && !done && /^[[:space:]]*ParallelDownloads[[:space:]]*=/ {
+                print "ParallelDownloads = " threads
+                done = 1
+                next
+            }
+            { print }
+        ' "$conf" > "$tmp"
+    fi
+
+    if [[ -n "${DOTFILES_TEST_PACMAN_CONF:-}" ]]; then
+        cat "$tmp" > "$conf" || { rm -f "$tmp"; die "не удалось записать $conf"; }
+    else
+        run_root cp -a "$conf" "$conf.bak.$(date +%Y%m%d-%H%M%S)" \
+            || { rm -f "$tmp"; die "не удалось сделать бэкап $conf"; }
+        sudo tee "$conf" < "$tmp" >/dev/null || { rm -f "$tmp"; die "не удалось записать $conf"; }
+    fi
+    rm -f "$tmp"
+    info "ParallelDownloads = $threads (логических потоков CPU)"
 }
 
 multilib_enabled() {
@@ -1220,7 +1309,7 @@ cleanup_env() {
 }
 
 branch_stow_packages() {
-    echo "bin mango hypr kitty fuzzel mako matugen starship zsh systemd ai pkglists pipewire"
+    echo "bin mango hypr kitty fuzzel mako matugen starship zsh ai pkglists pipewire"
 }
 
 safe_link() {
@@ -1290,7 +1379,7 @@ stow_deploy() {
             if (( DRY_RUN )); then
                 stow -n -v "${stow_args[@]}" -D "$p"
             else
-                run stow "${stow_args[@]}" -D "$p" || warn "не удалось удалить ссылки пакета $p"
+                run_quiet "Снятие ссылок: $p" stow "${stow_args[@]}" -D "$p" || warn "не удалось удалить ссылки пакета $p"
             fi
             continue
         fi
@@ -1311,7 +1400,7 @@ stow_deploy() {
         if (( DRY_RUN )); then
             stow -n -v "${stow_args[@]}" -R "$p"
         else
-            run stow "${stow_args[@]}" -R "$p" || {
+            run_quiet "Stow: $p" stow "${stow_args[@]}" -R "$p" || {
                 (( STOW_BACKED_UP )) && err "конфликты сохранены в $bk"
                 die "Stow не смог развернуть пакет $p"
             }
@@ -1694,9 +1783,9 @@ ensure_wallpapers() {
     if (( DRY_RUN )); then info "dry-run: создал бы $WALLPAPERS_DIR и загрузил обои из проверяемого источника"; return 0; fi
     local tmp
     tmp="$(mktemp -d)"
-    if git clone --depth=1 https://github.com/kudryashalex367-create/wallpapers.git "$tmp/wallpapers" >/dev/null 2>&1; then
-        if git -C "$tmp/wallpapers" fetch --depth=1 origin "$WALLPAPERS_PIN" >/dev/null 2>&1 \
-           && git -C "$tmp/wallpapers" checkout --detach "$WALLPAPERS_PIN" >/dev/null 2>&1; then
+    if run_quiet "Клонирование обоев" git clone --depth=1 https://github.com/kudryashalex367-create/wallpapers.git "$tmp/wallpapers"; then
+        if run_quiet "Закрепление коммита обоев" git -C "$tmp/wallpapers" fetch --depth=1 origin "$WALLPAPERS_PIN" \
+           && run_quiet "Переключение обоев на коммит" git -C "$tmp/wallpapers" checkout --detach "$WALLPAPERS_PIN"; then
             mv "$tmp/wallpapers" "$WALLPAPERS_DIR"; rm -rf "$tmp"
             info "обои склонированы из github.com/kudryashalex367-create/wallpapers (коммит $WALLPAPERS_PIN)"; return 0
         fi
@@ -1822,7 +1911,7 @@ remove_gnome() {
     fi
     info "Удаляю GNOME-компоненты: ${installed[*]}"
     run_root systemctl disable gdm.service >/dev/null 2>&1 || true
-    run_root pacman -Rns --noconfirm "${installed[@]}" || warn "не удалось удалить часть GNOME"
+    run_root_quiet "Удаление GNOME" pacman -Rns --noconfirm "${installed[@]}" || warn "не удалось удалить часть GNOME"
     if pacman -Qq sddm >/dev/null 2>&1; then
         run_root systemctl enable --force sddm.service || warn "не удалось включить sddm"
     fi
@@ -2116,6 +2205,7 @@ main() {
     if (( SKIP_PACKAGES )); then
         step_skip "обновление и multilib пропущены (--skip-packages)"
     else
+        ensure_parallel_downloads
         enable_multilib
         ensure_cachy_repos
         run_root_quiet "Обновление системы и multilib" pacman -Syu --noconfirm \

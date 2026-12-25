@@ -183,6 +183,472 @@ _confirm() {
     esac
 }
 
+# ── прогресс длительных команд ──────────────────────────────────────────────
+# Одна живая строка в TTY (детали обновляются на месте); в non-TTY — короткие
+# строки этапов. Полный вывод команд пишется в LOG_FILE вызывающим скриптом.
+UI_LIVE_TTY=0
+if (( UI_TTY )) && [[ -t 2 && -n "${C_VIOLET:-}" && -z "${NO_TUI:-}" ]]; then
+    UI_LIVE_TTY=1
+fi
+
+_UI_P_ENGINE="generic"
+_UI_P_LABEL=""
+_UI_P_PHASE=""
+_UI_P_TOTAL=0
+_UI_P_DONE=0
+_UI_P_ACTIVE=()
+_UI_P_PCT=""
+_UI_P_SPEED=""
+_UI_P_ETA=""
+_UI_P_LAST_EMIT_KEY=""
+_UI_P_APT_DONE=""
+_UI_STREAM_FRAME=0
+_UI_STREAM_START=0
+_UI_STATUS_SHOWN=0
+
+_ui_progress_reset() {
+    _UI_P_ENGINE="${1:-generic}"
+    _UI_P_LABEL="${2:-}"
+    _UI_P_PHASE=""
+    _UI_P_TOTAL="${3:-0}"
+    [[ "$_UI_P_TOTAL" =~ ^[0-9]+$ ]] || _UI_P_TOTAL=0
+    _UI_P_DONE=0
+    _UI_P_ACTIVE=()
+    _UI_P_PCT=""
+    _UI_P_SPEED=""
+    _UI_P_ETA=""
+    _UI_P_LAST_EMIT_KEY=""
+    _UI_P_APT_DONE=""
+}
+
+_ui_progress_set_phase() {
+    local phase="$1"
+    [[ "$phase" == "$_UI_P_PHASE" ]] && return 0
+    _UI_P_PHASE="$phase"
+    _UI_P_ACTIVE=()
+    _UI_P_PCT=""
+    _UI_P_SPEED=""
+    _UI_P_ETA=""
+}
+
+_ui_progress_active_add() {
+    local name="$1" x
+    [[ -n "$name" ]] || return 0
+    for x in "${_UI_P_ACTIVE[@]}"; do
+        [[ "$x" == "$name" ]] && return 0
+    done
+    _UI_P_ACTIVE+=("$name")
+}
+
+_ui_progress_active_replace() {
+    local name="$1"
+    _UI_P_ACTIVE=()
+    [[ -n "$name" ]] && _UI_P_ACTIVE+=("$name")
+}
+
+_ui_progress_active_remove() {
+    local name="$1" x
+    local -a out=()
+    for x in "${_UI_P_ACTIVE[@]}"; do
+        [[ "$x" == "$name" ]] || out+=("$x")
+    done
+    if ((${#out[@]})); then _UI_P_ACTIVE=("${out[@]}"); else _UI_P_ACTIVE=(); fi
+}
+
+_ui_progress_pkg_name() {
+    local n="$1"
+    n="${n%%.pkg.tar*}"
+    if [[ "$n" =~ ^(.*)-[0-9][^/]*-[0-9]+-(x86_64|any|aarch64|arm)$ ]]; then
+        n="${BASH_REMATCH[1]}"
+    fi
+    printf '%s' "$n"
+}
+
+_ui_progress_active_text() {
+    local -a shown=()
+    local i extra=0 joined="" s
+    for i in "${!_UI_P_ACTIVE[@]}"; do
+        if (( i < 3 )); then shown+=("${_UI_P_ACTIVE[$i]}"); else extra=$((extra + 1)); fi
+    done
+    ((${#shown[@]})) || return 0
+    for s in "${shown[@]}"; do joined+="${joined:+, }$s"; done
+    (( extra > 0 )) && joined+=" +$extra"
+    printf '%s' "$joined"
+}
+
+_ui_progress_detail() {
+    local -a parts=()
+    local active out="" p
+    [[ -n "$_UI_P_PHASE" ]] && parts+=("$_UI_P_PHASE")
+    if (( _UI_P_TOTAL > 0 )); then
+        parts+=("$_UI_P_DONE/$_UI_P_TOTAL")
+    elif (( _UI_P_DONE > 0 )); then
+        parts+=("$_UI_P_DONE")
+    fi
+    active="$(_ui_progress_active_text)"
+    [[ -n "$active" ]] && parts+=("$active")
+    [[ -n "$_UI_P_PCT" ]] && parts+=("$_UI_P_PCT")
+    [[ -n "$_UI_P_SPEED" ]] && parts+=("$_UI_P_SPEED")
+    [[ -n "$_UI_P_ETA" ]] && parts+=("ETA $_UI_P_ETA")
+    for p in "${parts[@]}"; do out+="${out:+ ${UI_SEP:-·} }$p"; done
+    printf '%s' "$out"
+}
+
+_ui_progress_parse_pct() {
+    local p="$1"
+    p="${p//[[:space:]]/}"
+    [[ "$p" == *% ]] || p+="%"
+    [[ "$p" =~ ^[0-9]+([.][0-9]+)?%$ ]] || p=""
+    _UI_P_PCT="$p"
+}
+
+_ui_progress_parse_metrics() {
+    local line="$1" speed="" eta=""
+    if [[ "$line" =~ ([0-9]+([.][0-9]+)?[[:space:]]*[KMGTPE]?i?B/s) ]]; then
+        speed="${BASH_REMATCH[1]// /}"
+    fi
+    if [[ "$line" =~ ([0-9]{1,2}:[0-9]{2}(:[0-9]{2})?) ]]; then
+        eta="${BASH_REMATCH[1]}"
+    fi
+    if [[ -n "$speed" && "$speed" != "0B/s" && "$speed" != "0.0B/s" ]]; then
+        _UI_P_SPEED="$speed"
+        if [[ -n "$eta" ]]; then _UI_P_ETA="$eta"; else _UI_P_ETA=""; fi
+    else
+        _UI_P_SPEED=""
+        _UI_P_ETA=""
+    fi
+}
+
+_ui_progress_feed_pacman() {
+    local line="$1" title k n verb name rest pctnum first cand
+
+    if [[ "$line" =~ ^::[[:space:]]+([^:]+)\.\.\. ]]; then
+        title="${BASH_REMATCH[1]}"
+        case "$title" in
+            "Synchronizing package databases"*) _ui_progress_set_phase "синхронизация баз" ;;
+            "Starting full system upgrade"*) _ui_progress_set_phase "обновление системы" ;;
+            "Retrieving packages"*) _ui_progress_set_phase "загрузка"; _UI_P_DONE=0 ;;
+            "Processing package changes"*) _ui_progress_set_phase "установка"; _UI_P_DONE=0 ;;
+            "Running post-transaction hooks"*)
+                _ui_progress_set_phase "завершение"
+                (( _UI_P_TOTAL > 0 )) && _UI_P_DONE=$_UI_P_TOTAL
+                ;;
+            Checking*|"Loading package files"*) _ui_progress_set_phase "проверка" ;;
+        esac
+        return 0
+    fi
+
+    if [[ "$line" =~ ^Packages[[:space:]]+\(([0-9]+)\) ]]; then
+        _UI_P_TOTAL=$((10#${BASH_REMATCH[1]}))
+        return 0
+    fi
+
+    if [[ "$line" =~ ^\([[:space:]]*([0-9]+)/[[:space:]]*([0-9]+)\)[[:space:]]+([a-zA-Z]+)[[:space:]]+([^[:space:]]+) ]]; then
+        k=$((10#${BASH_REMATCH[1]})); n=$((10#${BASH_REMATCH[2]}))
+        verb="${BASH_REMATCH[3]}"; name="${BASH_REMATCH[4]}"
+        _UI_P_TOTAL=$n; _UI_P_DONE=$((k - 1))
+        case "$verb" in
+            downloading)
+                _ui_progress_set_phase "загрузка"
+                _ui_progress_active_add "$(_ui_progress_pkg_name "$name")"
+                ;;
+            installing|upgrading|reinstalling|removing)
+                _ui_progress_set_phase "установка"
+                _ui_progress_active_replace "$(_ui_progress_pkg_name "$name")"
+                ;;
+            *) _ui_progress_active_add "$name" ;;
+        esac
+        _ui_progress_parse_metrics "$line"
+        return 0
+    fi
+
+    if [[ "$line" =~ ^([^[:space:]]+)[[:space:]]+downloading\.\.\. ]]; then
+        [[ -n "$_UI_P_PHASE" ]] || _ui_progress_set_phase "загрузка"
+        _ui_progress_active_add "$(_ui_progress_pkg_name "${BASH_REMATCH[1]}")"
+        return 0
+    fi
+
+    if [[ "$line" == *%* ]] && [[ "$line" == *"["* || "$line" == *downloading* || "$line" == *installing* || "$line" == *upgrading* || "$line" == *reinstalling* || "$_UI_P_PHASE" == "загрузка" || "$_UI_P_PHASE" == "установка" ]]; then
+        if [[ "$line" =~ ([0-9]+)% ]]; then
+            pctnum="${BASH_REMATCH[1]}"
+            _UI_P_PCT="${pctnum}%"
+            first="${line#"${line%%[![:space:]]*}"}"; first="${first%%[[:space:]]*}"
+            if [[ -n "$first" && "$first" != "["* && "$first" =~ ^[A-Za-z0-9@._+-]+$ ]]; then
+                cand="$(_ui_progress_pkg_name "$first")"
+                if [[ "$cand" != "::" && "$cand" != "total" && "$cand" != ":::" ]]; then
+                    if [[ "$_UI_P_PHASE" == "загрузка" ]]; then
+                        _ui_progress_active_add "$cand"
+                    fi
+                    if [[ "$pctnum" == "100" && "$_UI_P_PHASE" == "загрузка" ]]; then
+                        _ui_progress_active_remove "$cand"
+                        (( _UI_P_TOTAL > 0 && _UI_P_DONE < _UI_P_TOTAL )) && _UI_P_DONE=$((_UI_P_DONE + 1))
+                    fi
+                fi
+            fi
+            _ui_progress_parse_metrics "$line"
+        fi
+        return 0
+    fi
+
+    # fallback: если pacman/yay вывел строку с процентом без контекста
+    if [[ "$line" =~ ([0-9]+)% ]]; then
+        _ui_progress_parse_pct "${BASH_REMATCH[1]}%"
+        _ui_progress_parse_metrics "$line"
+    fi
+}
+
+_ui_progress_feed_apt() {
+    local line="$1" pkg
+    if [[ "$line" =~ ^Get: ]] || [[ "$line" =~ ^'(Hit|Ign):' ]]; then
+        _ui_progress_set_phase "загрузка"
+        return 0
+    fi
+    if [[ "$line" =~ ^'(Reading package lists|Building dependency tree|Reading state information)' ]]; then
+        _ui_progress_set_phase "подготовка"
+        return 0
+    fi
+    if [[ "$line" =~ ^\(Reading\ database ]]; then
+        _ui_progress_set_phase "база"
+        return 0
+    fi
+    if [[ "$line" =~ ^Unpacking[[:space:]]+([^[:space:]]+) ]]; then
+        _ui_progress_set_phase "распаковка"
+        pkg="${BASH_REMATCH[1]}"; pkg="${pkg%%:*}"
+        _ui_progress_active_replace "$pkg"
+        return 0
+    fi
+    if [[ "$line" =~ ^Setting\ up[[:space:]]+([^[:space:]]+) ]]; then
+        _ui_progress_set_phase "настройка"
+        pkg="${BASH_REMATCH[1]}"; pkg="${pkg%%:*}"
+        _ui_progress_active_replace "$pkg"
+        if [[ " ${_UI_P_APT_DONE} " != *" $pkg "* ]]; then
+            _UI_P_APT_DONE+=" $pkg"
+            _UI_P_DONE=$((_UI_P_DONE + 1))
+        fi
+        return 0
+    fi
+    if [[ "$line" =~ ^Preparing\ to\ unpack ]]; then
+        _ui_progress_set_phase "распаковка"
+        return 0
+    fi
+    if [[ "$line" =~ ^Fetched[[:space:]]+([0-9.]+[[:space:]]*[KMG]?B) ]]; then
+        _ui_progress_set_phase "загрузка"
+        if [[ "$line" =~ \(([0-9.]+[[:space:]]*[KMG]?B/s)\) ]]; then
+            _UI_P_SPEED="${BASH_REMATCH[1]// /}"
+        fi
+        return 0
+    fi
+    if [[ "$line" == *%* ]]; then
+        if [[ "$line" =~ ([0-9]+)% ]]; then
+            _ui_progress_parse_pct "${BASH_REMATCH[1]}%"
+            _ui_progress_parse_metrics "$line"
+        fi
+    fi
+}
+
+_ui_progress_feed_git() {
+    local line="$1" rest
+    if [[ "$line" =~ ^Cloning\ into ]]; then
+        _ui_progress_set_phase "клон"
+        return 0
+    fi
+    if [[ "$line" =~ ^Receiving\ objects:[[:space:]]+([0-9]+)%[[:space:]]+\(([0-9]+)/([0-9]+)\)(.*)$ ]]; then
+        _ui_progress_set_phase "загрузка"
+        _UI_P_PCT="${BASH_REMATCH[1]}%"
+        _UI_P_DONE=$((10#${BASH_REMATCH[2]}))
+        _UI_P_TOTAL=$((10#${BASH_REMATCH[3]}))
+        rest="${BASH_REMATCH[4]}"
+        if [[ "$rest" =~ \|[[:space:]]*([0-9.]+[[:space:]]*[KMG]?i?B/s) ]]; then
+            _UI_P_SPEED="${BASH_REMATCH[1]// /}"
+        else
+            _UI_P_SPEED=""
+        fi
+        _UI_P_ETA=""
+        return 0
+    fi
+    if [[ "$line" =~ ^Resolving\ deltas:[[:space:]]+([0-9]+)%[[:space:]]+\(([0-9]+)/([0-9]+)\) ]]; then
+        _ui_progress_set_phase "сборка"
+        _UI_P_PCT="${BASH_REMATCH[1]}%"
+        _UI_P_DONE=$((10#${BASH_REMATCH[2]}))
+        _UI_P_TOTAL=$((10#${BASH_REMATCH[3]}))
+        _UI_P_SPEED=""
+        _UI_P_ETA=""
+        return 0
+    fi
+    if [[ "$line" =~ ^'(Updating|Checking out)'[[:space:]]+files:[[:space:]]+([0-9]+)%[[:space:]]+\(([0-9]+)/([0-9]+)\) ]]; then
+        _ui_progress_set_phase "файлы"
+        _UI_P_PCT="${BASH_REMATCH[2]}%"
+        _UI_P_DONE=$((10#${BASH_REMATCH[3]}))
+        _UI_P_TOTAL=$((10#${BASH_REMATCH[4]}))
+        _UI_P_SPEED=""
+        _UI_P_ETA=""
+        return 0
+    fi
+    if [[ "$line" == *%* ]]; then
+        if [[ "$line" =~ ([0-9]+)% ]]; then
+            _ui_progress_parse_pct "${BASH_REMATCH[1]}%"
+            _ui_progress_parse_metrics "$line"
+        fi
+    fi
+}
+
+_ui_progress_feed_generic() {
+    local line="$1"
+    if [[ "$line" =~ ([0-9]{1,3})% ]]; then
+        _ui_progress_parse_pct "${BASH_REMATCH[1]}%"
+    fi
+    if [[ "$line" =~ ([0-9]+([.][0-9]+)?[[:space:]]*[KMGTPE]?i?B/s) ]]; then
+        local speed="${BASH_REMATCH[1]// /}"
+        if [[ "$speed" != "0B/s" && "$speed" != "0.0B/s" ]]; then _UI_P_SPEED="$speed"; fi
+    fi
+    if [[ "$line" =~ '(ETA|осталось)'[[:space:]]*([0-9]{1,2}:[0-9]{2}(:[0-9]{2})?) ]]; then
+        [[ -n "$_UI_P_SPEED" ]] && _UI_P_ETA="${BASH_REMATCH[2]}"
+    fi
+}
+
+_ui_progress_feed() {
+    local line="$1"
+    case "$_UI_P_ENGINE" in
+        pacman) _ui_progress_feed_pacman "$line" ;;
+        apt|pkg) _ui_progress_feed_apt "$line" ;;
+        git) _ui_progress_feed_git "$line" ;;
+        *) _ui_progress_feed_generic "$line" ;;
+    esac
+}
+
+_ui_fit_line() {
+    local text="$1" limit="${UI_COLS:-80}" ellipsis="…"
+    (( UI_UTF8 )) || ellipsis="..."
+    (( limit < 10 )) && limit=10
+    limit=$((limit - 1))
+    if (( ${#text} > limit )); then
+        text="${text:0:limit - ${#ellipsis}}$ellipsis"
+    fi
+    printf '%s' "$text"
+}
+
+_ui_status_draw() {
+    local line="$1"
+    (( UI_LIVE_TTY )) || return 0
+    line="$(_ui_fit_line "$line")"
+    if (( _UI_STATUS_SHOWN )); then
+        printf '\r\033[K%s' "$line" >&2
+    else
+        printf '%s' "$line" >&2
+        _UI_STATUS_SHOWN=1
+    fi
+}
+
+_ui_status_clear() {
+    if (( _UI_STATUS_SHOWN )); then
+        printf '\r\033[K' >&2
+        _UI_STATUS_SHOWN=0
+    fi
+}
+
+_ui_progress_render() {
+    local label="$1" elapsed="${2:-0}" detail frame line
+    (( UI_LIVE_TTY )) || return 0
+    detail="$(_ui_progress_detail)"
+    frame="${UI_FRAMES[_UI_STREAM_FRAME]}"
+    line="  ${C_VIOLET}${frame}${C_RESET} ${label}"
+    if [[ -n "$detail" ]]; then
+        line+=" ${C_DIM}${UI_SEP}${C_RESET} $detail"
+    else
+        line+=" ${C_DIM}${UI_SEP} ${elapsed}s${C_RESET}"
+    fi
+    _ui_status_draw "$line"
+}
+
+_ui_progress_plain_emit() {
+    local label="$1" detail key
+    detail="$(_ui_progress_detail)"
+    [[ -n "$detail" ]] || return 0
+    key="$_UI_P_PHASE|$(_ui_progress_active_text)|"
+    if (( _UI_P_TOTAL > 0 )); then
+        key+="$(( _UI_P_DONE * 4 / _UI_P_TOTAL ))|"
+    fi
+    if [[ -n "$_UI_P_PCT" ]]; then
+        local n="${_UI_P_PCT%%\%*}"
+        [[ "$n" =~ ^[0-9]+$ ]] || n=0
+        key+="$(( n / 25 ))"
+    else
+        key+="-"
+    fi
+    [[ "$key" == "$_UI_P_LAST_EMIT_KEY" ]] && return 0
+    _UI_P_LAST_EMIT_KEY="$key"
+    log "  ${C_GREY}${UI_INFO}${C_RESET} ${label}${detail:+ ${UI_SEP} ${detail}}"
+}
+
+_ui_stream_process_line() {
+    local label="$1" tmp="$2" line="${3%$'\r'}"
+    if [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]]; then
+        printf '%s\n' "$line" >> "$LOG_FILE" 2>/dev/null || true
+    fi
+    [[ -n "$tmp" ]] && printf '%s\n' "$line" >> "$tmp" 2>/dev/null || true
+    _ui_progress_feed "$line"
+    if (( UI_LIVE_TTY )); then
+        _ui_progress_render "$label" "$((SECONDS - _UI_STREAM_START))"
+    else
+        _ui_progress_plain_emit "$label"
+    fi
+}
+
+ui__stream_filter() {
+    local engine="${1:-generic}" label="${2:-}" tmp="${3:-}" hint="${4:-0}"
+    local line="" rc=0
+    _ui_progress_reset "$engine" "$label" "$hint"
+    _UI_STREAM_FRAME=0
+    _UI_STREAM_START=$SECONDS
+    _UI_STATUS_SHOWN=0
+    while :; do
+        line=""
+        if IFS= read -r -t 0.2 line; then
+            _ui_stream_process_line "$label" "$tmp" "$line"
+        else
+            rc=$?
+            if (( rc > 128 )); then
+                if (( UI_LIVE_TTY )); then
+                    _UI_STREAM_FRAME=$(( (_UI_STREAM_FRAME + 1) % ${#UI_FRAMES[@]} ))
+                    _ui_progress_render "$label" "$((SECONDS - _UI_STREAM_START))"
+                fi
+                continue
+            fi
+            [[ -n "$line" ]] && _ui_stream_process_line "$label" "$tmp" "$line"
+            break
+        fi
+    done
+    _ui_status_clear
+    return 0
+}
+
+_ui_detect_engine() {
+    local arg base
+    for arg in "$@"; do
+        base="${arg##*/}"
+        case "$base" in
+            pacman|yay|paru|pacman-key) printf 'pacman'; return 0 ;;
+            pkg|apt|apt-get|dpkg|aptitude) printf 'apt'; return 0 ;;
+            git) printf 'git'; return 0 ;;
+            curl|wget) printf 'download'; return 0 ;;
+        esac
+    done
+    printf 'generic'
+}
+
+# Запуск команды с потоковой обработкой вывода.
+#   ui_stream_run ENGINE LABEL TMPFILE TOTAL_HINT CMD [ARGS...]
+# Сырой вывод пишется в LOG_FILE и TMPFILE; экран получает статус прогресса.
+ui_stream_run() {
+    local engine="$1" label="$2" tmp="$3" hint="${4:-0}" rc=0
+    shift 4
+    set +e
+    "$@" 2>&1 | tr '\r' '\n' | ui__stream_filter "$engine" "$label" "$tmp" "$hint"
+    rc=${PIPESTATUS[0]}
+    set -e
+    return "$rc"
+}
+
 # ── спиннер ────────────────────────────────────────────────────────────────
 _spinner() {
     local pid="$1" label="$2" i=0 start=$SECONDS elapsed budget text

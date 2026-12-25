@@ -11,12 +11,363 @@ plugins=(git zsh-autosuggestions zsh-syntax-highlighting)
 source $ZSH/oh-my-zsh.sh
 
 # ── Useful Aliases ───────────────────────────────────────────────
-# Скачивание видео через yt-dlp
-alias y='yt-dlp -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best" --merge-output-format mp4 -o "%(title)s.%(ext)s"'
+# ── yt-dlp: прогресс и итоги ошибок ─────────────────────────────
+_ytp_progress_template=$'download:__YTP__\t%(progress._percent_str)s\t%(progress._downloaded_bytes_str)s\t%(progress._total_bytes_str)s\t%(progress._total_bytes_estimate_str)s\t%(progress._speed_str)s\t%(progress._eta_str)s\t%(info.title)s'
 
-# Скачивание аудио (SponsorBlock вырезает рекламу/интро/аутро)
+_ytp_is_tty() {
+    [[ -z "${NO_TUI:-}" && "${TERM:-dumb}" != "dumb" ]] || return 1
+    [[ -t 1 || -n "${YTP_FORCE_TTY:-}" ]]
+}
+
+_ytp_width() {
+    local w="${COLUMNS:-}"
+    [[ "$w" =~ '^[1-9][0-9]{0,3}$' ]] || w="$(tput cols 2>/dev/null || true)"
+    [[ "$w" =~ '^[1-9][0-9]{0,3}$' ]] || w=80
+    (( w < 20 )) && w=20
+    print -rn -- "$w"
+}
+
+_ytp_fit() {
+    local text="$1" w
+    w=$(_ytp_width)
+    (( w > 4 )) && w=$((w - 1))
+    if (( ${#text} > w )); then
+        text="${text:0:$((w - 1))}…"
+    fi
+    print -rn -- "$text"
+}
+
+_ytp_size_ok() {
+    [[ "$1" =~ '^[0-9]+([.][0-9]+)?[KMGTPE]?i?B$' ]]
+}
+
+_ytp_speed_ok() {
+    [[ "$1" =~ '^[0-9]+([.][0-9]+)?[KMGTPE]?i?B/s$' ]] || return 1
+    [[ "$1" =~ '^0+([.]0+)?[KMGTPE]?i?B/s$' ]] && return 1
+    return 0
+}
+
+_ytp_eta_ok() {
+    [[ "$1" =~ '^[0-9]{1,3}:[0-9]{2}(:[0-9]{2})?$' ]]
+}
+
+_ytp_pct_clean() {
+    local p="${1//[[:space:]]/}"
+    [[ -n "$p" && "$p" != *% ]] && p+="%"
+    [[ "$p" =~ '^[0-9]+([.][0-9]+)?%$' ]] || { print -rn -- ""; return; }
+    if [[ "$p" =~ '^100([.]0+)?%$' ]]; then p="100%"; fi
+    print -rn -- "$p"
+}
+
+_ytp_trim() {
+    local v="$1"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    print -rn -- "$v"
+}
+
+_ytp_item() {
+    local item=""
+    [[ -n "$_YTP_POS" ]] && item="[$_YTP_POS] "
+    if [[ -n "$_YTP_BASE" ]]; then
+        item+="$_YTP_BASE"
+        if [[ -n "$_YTP_TITLE" ]]; then
+            item+=" · $_YTP_TITLE"
+        elif [[ -n "$_YTP_URL" ]]; then
+            item+=" · $_YTP_URL"
+        fi
+    elif [[ -n "$_YTP_TITLE" ]]; then
+        item+="$_YTP_TITLE"
+    elif [[ -n "$_YTP_URL" ]]; then
+        item+="$_YTP_URL"
+    else
+        item+="yt-dlp"
+    fi
+    print -rn -- "$item"
+}
+
+_ytp_detail() {
+    local -a parts=()
+    local p out=""
+    [[ -n "$_YTP_STAGE" ]] && parts+=("$_YTP_STAGE")
+    [[ -n "$_YTP_PCT" ]] && parts+=("$_YTP_PCT")
+    if [[ -n "$_YTP_DL" && -n "$_YTP_TOTAL" ]]; then
+        parts+=("$_YTP_DL/$_YTP_TOTAL")
+    elif [[ -n "$_YTP_DL" ]]; then
+        parts+=("$_YTP_DL")
+    elif [[ -n "$_YTP_TOTAL" ]]; then
+        parts+=("из $_YTP_TOTAL")
+    fi
+    [[ -n "$_YTP_SPEED" ]] && parts+=("$_YTP_SPEED")
+    [[ -n "$_YTP_ETA" ]] && parts+=("ETA $_YTP_ETA")
+    for p in "${parts[@]}"; do out+="${out:+ · }$p"; done
+    print -rn -- "$out"
+}
+
+_ytp_clear_live() {
+    if (( _YTP_DRAWN )); then
+        printf '\r\033[2K\033[1A\r\033[2K' >&1
+        _YTP_DRAWN=0
+    fi
+}
+
+_ytp_draw_live() {
+    local item detail l1 l2 key bucket pint
+    item=$(_ytp_item)
+    detail=$(_ytp_detail)
+    l1="▶ $item"
+    l2="  $detail"
+    if _ytp_is_tty; then
+        l1=$(_ytp_fit "$l1")
+        l2=$(_ytp_fit "$l2")
+        if (( _YTP_DRAWN )); then
+            printf '\r\033[2K\033[1A\r\033[2K' >&1
+        fi
+        printf '%s\n%s' "$l1" "$l2" >&1
+        _YTP_DRAWN=1
+    else
+        bucket="-"
+        if [[ -n "$_YTP_PCT" ]]; then
+            pint="${_YTP_PCT%%%*}"
+            pint="${pint%%.*}"
+            [[ "$pint" =~ '^[0-9]+$' ]] && bucket=$((pint / 10))
+        fi
+        key="$_YTP_STAGE|$_YTP_POS|$_YTP_BASE|$_YTP_TITLE|$_YTP_URL|$bucket"
+        [[ "$key" == "$_YTP_LAST_KEY" ]] && return 0
+        _YTP_LAST_KEY="$key"
+        if [[ -n "$detail" ]]; then
+            print -r -- "$l1 — $detail"
+        else
+            print -r -- "$l1"
+        fi
+    fi
+}
+
+_ytp_stage_line() {
+    local stage="$1" item
+    _YTP_STAGE="$stage"
+    _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
+    item=$(_ytp_item)
+    if _ytp_is_tty; then
+        _ytp_clear_live
+        print -r -- "  ⚙ $stage${item:+ · $item}"
+    else
+        print -r -- "⚙ $stage${item:+ · $item}"
+        _YTP_LAST_KEY="stage|$stage|$item"
+    fi
+}
+
+_ytp_error_line() {
+    local msg="$1" errfile="$2" ctx=""
+    msg=$(_ytp_trim "$msg")
+    _ytp_clear_live
+    print -r -- "✖ $msg"
+    [[ -n "$_YTP_BASE" ]] && ctx="$_YTP_BASE"
+    if [[ -n "$_YTP_TITLE" ]]; then
+        [[ -n "$ctx" ]] && ctx+=" · "
+        ctx+="$_YTP_TITLE"
+    fi
+    if [[ -n "$_YTP_URL" ]]; then
+        if [[ -n "$ctx" ]]; then ctx+=" ($_YTP_URL)"; else ctx="$_YTP_URL"; fi
+    fi
+    [[ -z "$ctx" ]] && ctx="элемент"
+    printf '%s\t%s\n' "$ctx" "$msg" >> "$errfile"
+    _YTP_LAST_KEY=""
+}
+
+_ytp_process_line() {
+    local line="$1" rest pct dl tot tote sp eta title m1 m2 path base stage u
+
+    if [[ "$line" == __YTP__$'\t'* ]]; then
+        rest="${line#__YTP__}"
+        rest="${rest#$'\t'}"
+        local IFS=$'\t'
+        read -r pct dl tot tote sp eta title <<< "$rest"
+        _YTP_STAGE="загрузка"
+        _YTP_PCT=$(_ytp_pct_clean "$pct")
+        dl="${dl//[[:space:]]/}"
+        tot="${tot//[[:space:]]/}"
+        tote="${tote//[[:space:]]/}"
+        sp="${sp//[[:space:]]/}"
+        eta="${eta//[[:space:]]/}"
+        _YTP_DL=""
+        _ytp_size_ok "$dl" && _YTP_DL="$dl"
+        _YTP_TOTAL=""
+        if _ytp_size_ok "$tot"; then
+            _YTP_TOTAL="$tot"
+        elif _ytp_size_ok "$tote"; then
+            _YTP_TOTAL="$tote"
+        fi
+        _YTP_SPEED=""
+        if _ytp_speed_ok "$sp"; then _YTP_SPEED="$sp"; fi
+        _YTP_ETA=""
+        if [[ -n "$_YTP_SPEED" ]] && _ytp_eta_ok "$eta"; then _YTP_ETA="$eta"; fi
+        title=$(_ytp_trim "$title")
+        if [[ -n "$title" && "$title" != "NA" && "$title" != "N/A" && "$title" != "None" ]]; then
+            _YTP_TITLE="$title"
+        fi
+        _ytp_draw_live
+        return 0
+    fi
+
+    if [[ "$line" =~ '^\[download\][[:space:]]+Downloading item ([0-9]+) of ([0-9]+)' ]]; then
+        m1="${match[1]}"; m2="${match[2]}"
+        _YTP_POS="$m1/$m2"
+        _YTP_TITLE=""; _YTP_URL=""
+        _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
+        _YTP_STAGE="подготовка"
+        _YTP_LAST_KEY=""
+        _ytp_draw_live
+        return 0
+    fi
+
+    if [[ "$line" =~ '^\[download\][[:space:]]+Destination:[[:space:]]+(.+)$' ]]; then
+        path="${match[1]}"
+        path=$(_ytp_trim "$path")
+        base="${path:t}"
+        if [[ -z "$_YTP_BASE" && -z "$_YTP_TITLE" && -n "$base" ]]; then
+            _YTP_TITLE="${base%.*}"
+        fi
+        _YTP_STAGE="загрузка"
+        _ytp_draw_live
+        return 0
+    fi
+
+    if [[ "$line" =~ '^\[download\][[:space:]]+(.+)[[:space:]]+has already been downloaded' ]]; then
+        path="${match[1]}"
+        path=$(_ytp_trim "$path")
+        base="${path:t}"
+        if [[ -z "$_YTP_BASE" && -z "$_YTP_TITLE" && -n "$base" ]]; then
+            _YTP_TITLE="${base%.*}"
+        fi
+        _ytp_stage_line "уже скачано"
+        return 0
+    fi
+
+    if [[ "$line" =~ '^\[[^]]+\][[:space:]]+Extracting URL:[[:space:]]+(.+)$' ]]; then
+        u="${match[1]}"
+        u=$(_ytp_trim "$u")
+        if [[ -n "$u" && "$u" != "$_YTP_URL" ]]; then
+            if [[ -n "$_YTP_URL" || -n "$_YTP_TITLE" ]]; then
+                _YTP_TITLE=""
+                _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
+            fi
+            _YTP_URL="$u"
+            _YTP_STAGE="подготовка"
+            _YTP_LAST_KEY=""
+        fi
+        _ytp_draw_live
+        return 0
+    fi
+
+    if [[ "$line" =~ '^\[(Merger|ExtractAudio|EmbedThumbnail|ThumbnailsConvertor|Metadata|SponsorBlock|ModifyChapters|EmbedSubs|WriteSubs|EmbedChapters|ffmpeg|VideoRemuxer|Fixup[^]]*)\]' ]]; then
+        m1="${match[1]}"
+        case "$m1" in
+            Merger) stage="слияние" ;;
+            ExtractAudio) stage="извлечение аудио" ;;
+            EmbedThumbnail|ThumbnailsConvertor) stage="обложка" ;;
+            Metadata) stage="метаданные" ;;
+            SponsorBlock|ModifyChapters) stage="SponsorBlock" ;;
+            EmbedSubs|WriteSubs) stage="субтитры" ;;
+            EmbedChapters) stage="главы" ;;
+            ffmpeg) stage="ffmpeg" ;;
+            *) stage="обработка" ;;
+        esac
+        _ytp_stage_line "$stage"
+        return 0
+    fi
+
+    if [[ "$line" =~ '^[[:space:]]*(\[[^]]+\][[:space:]]+)?ERROR:[[:space:]]*(.*)$' ]]; then
+        m2="${match[2]}"
+        [[ -n "$m2" ]] || m2="$line"
+        _ytp_error_line "$m2" "$_YTP_ERRFILE"
+        return 0
+    fi
+}
+
+_ytp_filter() {
+    local base="$1" errfile="$2" line
+    _YTP_BASE="$base"
+    _YTP_ERRFILE="$errfile"
+    _YTP_TITLE=""; _YTP_URL=""; _YTP_POS=""; _YTP_STAGE=""
+    _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
+    _YTP_DRAWN=0; _YTP_LAST_KEY=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line//$'\r'/}"
+        [[ -z "$line" ]] && continue
+        _ytp_process_line "$line"
+    done
+    _ytp_clear_live
+}
+
+_ytp_run() {
+    local label="$1" errfile="$2"; shift 2
+    local before=0 after=0 rc=0
+    if [[ -f "$errfile" ]]; then
+        before=$(wc -l < "$errfile" 2>/dev/null || true)
+        before="${before//[[:space:]]/}"
+        [[ "$before" =~ '^[0-9]+$' ]] || before=0
+    fi
+    "$@" 2>&1 | _ytp_filter "$label" "$errfile"
+    rc=${pipestatus[1]}
+    if [[ -f "$errfile" ]]; then
+        after=$(wc -l < "$errfile" 2>/dev/null || true)
+        after="${after//[[:space:]]/}"
+        [[ "$after" =~ '^[0-9]+$' ]] || after=0
+    fi
+    if (( rc != 0 && after == before )); then
+        printf '%s\t%s\n' "${label:-элемент}" "yt-dlp завершился с кодом $rc" >> "$errfile"
+    fi
+    return $rc
+}
+
+_ytp_summary() {
+    local errfile="$1" ctx msg n=0
+    if [[ -s "$errfile" ]]; then
+        print -r -- "✖ Ошибки:"
+        while IFS=$'\t' read -r ctx msg; do
+            print -r -- "  - ${ctx}: ${msg}"
+            (( n++ ))
+        done < "$errfile"
+    fi
+    (( n > 0 ))
+}
+
+# y <url...> — видео в MP4
+y() {
+    if (($# == 0)); then
+        echo "использование: y <url...>" >&2
+        return 1
+    fi
+    local errfile="${TMPDIR:-/tmp}/yt-dlp-progress.$$.$RANDOM"
+    : > "$errfile"
+    _ytp_run "" "$errfile" yt-dlp \
+        -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best" \
+        --merge-output-format mp4 \
+        --ignore-errors \
+        --newline \
+        --progress-template "$_ytp_progress_template" \
+        -o "%(title)s.%(ext)s" \
+        "$@"
+    local rc=$?
+    if _ytp_summary "$errfile"; then
+        rm -f "$errfile"
+        return 1
+    fi
+    rm -f "$errfile"
+    (( rc == 0 )) || return $rc
+    print -r -- "✔ Готово"
+}
+
+# ya <url...> — аудио (SponsorBlock вырезает рекламу/интро/аутро)
 ya() {
-    yt-dlp \
+    if (($# == 0)); then
+        echo "использование: ya <url...>" >&2
+        return 1
+    fi
+    local errfile="${TMPDIR:-/tmp}/yt-dlp-progress.$$.$RANDOM"
+    : > "$errfile"
+    _ytp_run "" "$errfile" yt-dlp \
         -f 'ba[ext=opus]/ba[ext=m4a]/ba' \
         --sponsorblock-remove sponsor,selfpromo,interaction,intro,outro,music_offtopic \
         --embed-thumbnail \
@@ -24,38 +375,65 @@ ya() {
         --continue \
         --no-overwrites \
         --ignore-errors \
+        --newline \
+        --progress-template "$_ytp_progress_template" \
         -P "$HOME/Music" \
         -o "%(title)s.%(ext)s" \
         "$@"
+    local rc=$?
+    if _ytp_summary "$errfile"; then
+        rm -f "$errfile"
+        return 1
+    fi
+    rm -f "$errfile"
+    (( rc == 0 )) || return $rc
+    print -r -- "✔ Готово"
 }
 
 # Аниме по сериям: nya [номер_первой_серии] url1 url2 ...
 nya() {
     local current_ep=1
-    if [[ "$1" =~ ^[0-9]+$ ]]; then
+    if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
         current_ep="$1"
         shift
     fi
-
+    if (($# == 0)); then
+        echo "использование: nya [номер_серии] <url...>" >&2
+        return 1
+    fi
+    local total=$# idx=0 url rc=0 failed=0
+    local errfile="${TMPDIR:-/tmp}/yt-dlp-progress.$$.$RANDOM"
+    : > "$errfile"
     for url in "$@"; do
-        echo -e "\n==> Скачивание серии $current_ep..."
-
-        yt-dlp -f "bv*+ba/best" \
+        (( idx++ ))
+        local label="Серия $current_ep ($idx/$total)"
+        _ytp_run "$label" "$errfile" yt-dlp -f "bv*+ba/best" \
           --merge-output-format mkv \
           --embed-subs --embed-thumbnail --embed-chapters --add-metadata \
           --sub-langs "all" \
           --fragment-retries infinite --legacy-server-connect \
+          --ignore-errors \
+          --newline \
+          --progress-template "$_ytp_progress_template" \
           --downloader aria2c \
           --downloader-args "aria2c:--console-log-level=warn --summary-interval=0" \
           -P "$HOME/Videos/Anime" \
           -o "Серия_${current_ep}.%(ext)s" \
           "$url"
-
-        ((current_ep++))
+        rc=$?
+        (( rc != 0 )) && failed=1
+        (( current_ep++ ))
     done
-
-    echo -e "\n==> Готово."
+    if _ytp_summary "$errfile"; then
+        rm -f "$errfile"
+        return 1
+    fi
+    rm -f "$errfile"
+    (( failed )) && return 1
+    print -r -- "✔ Готово"
 }
+
+# ── /yt-dlp ──────────────────────────────────────────────────────
 
 alias update='yay'
 

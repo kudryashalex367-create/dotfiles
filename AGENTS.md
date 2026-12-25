@@ -2,7 +2,7 @@
 
 ## 0. Контекст
 - Рабочая директория — `$HOME/dotfiles`. Обычный git-репозиторий, публичный, ветка только `main`, remote `origin`.
-- Пакеты Stow: zsh, hypr, mango, kitty, fuzzel, mako, fastfetch, matugen, bin, pkglists, ai, starship, pipewire, systemd. Линкуются в `$HOME` установщиком `./setup.sh` (шаг Stow; или вручную `stow --no-folding -d "$HOME/dotfiles" -t "$HOME" -R <пакет>`).
+- Пакеты Stow: zsh, hypr, mango, kitty, fuzzel, mako, fastfetch, matugen, bin, pkglists, ai, starship, pipewire. Линкуются в `$HOME` установщиком `./setup.sh` (шаг Stow; или вручную `stow --no-folding -d "$HOME/dotfiles" -t "$HOME" -R <пакет>`).
 - Композитор — Mango (mangowm). Пакет `hypr` содержит только `hypridle.conf` и `hyprlock.conf` (автоблокировка и экран блокировки в Mango).
 - Править ТОЛЬКО файлы внутри `~/dotfiles`, никогда по путям в `$HOME` (`sed -i` ломает симлинк).
 - Новый, удалённый или переименованный файл в пакете появится в системе после рестоу.

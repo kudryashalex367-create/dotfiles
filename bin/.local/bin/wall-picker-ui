@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+# GTK4-выбор обоев: крупные превью с плавным увеличением под курсором.
+# Печатает путь выбранного файла в stdout; пустой вывод — отмена.
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("Pango", "1.0")
+    from gi.repository import Gdk, GLib, Gtk, Pango
+except Exception as exc:
+    sys.stderr.write(f"wall-picker-ui: GTK4/PyGObject недоступны: {exc}\n")
+    sys.exit(1)
+
+HOME = os.path.expanduser("~")
+XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+XDG_CACHE = os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache")
+WALL_DIR = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HOME, "wallpapers")
+STATE_DIR = os.path.join(XDG_CACHE, "wall-colors")
+THUMB_DIR = os.path.join(STATE_DIR, "thumbs-hd")
+
+THUMB_W = 384
+THUMB_H = 216
+CARD_W = 296
+CARD_H = 166
+COLUMNS = 4
+
+PALETTE_DEFAULTS = {
+    "background": "0b0912f2",
+    "text": "e6e1f0ff",
+    "prompt": "a78bfaff",
+    "border": "a78bfaff",
+    "selection": "3b2f63ff",
+}
+FONT_DEFAULT = "JetBrainsMono Nerd Font"
+
+
+def load_theme():
+    colors = dict(PALETTE_DEFAULTS)
+    font = FONT_DEFAULT
+    cfg = os.path.join(XDG_CONFIG, "fuzzel", "fuzzel.ini")
+    section = ""
+    try:
+        with open(cfg, encoding="utf-8") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith(("#", ";")):
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    section = line[1:-1].strip()
+                    continue
+                if "=" not in line:
+                    continue
+                key, val = (part.strip() for part in line.split("=", 1))
+                if section == "colors" and key in colors and val:
+                    colors[key] = val.strip('"')
+                elif section == "main" and key == "font" and val:
+                    font = val.split(":", 1)[0].strip().strip('"')
+    except OSError:
+        pass
+    return colors, font
+
+
+def rgba(value, fallback, alpha=None):
+    value = (value or fallback).strip().lstrip("#")
+    if len(value) == 6:
+        value += "ff"
+    try:
+        r = int(value[0:2], 16)
+        g = int(value[2:4], 16)
+        b = int(value[4:6], 16)
+        a = int(value[6:8], 16) / 255.0
+    except ValueError:
+        r, g, b, a = 11, 9, 18, 1.0
+    if alpha is not None:
+        a = alpha
+    return f"rgba({r},{g},{b},{a:.3f})"
+
+
+def mix(fg_hex, fg_alpha, bg_hex="000000"):
+    fg_hex = (fg_hex or "ffffff").lstrip("#")
+    if len(fg_hex) == 8:
+        fg_hex = fg_hex[:6]
+    try:
+        fr, fg, fb = (int(fg_hex[i:i + 2], 16) for i in (0, 2, 4))
+        br, bg, bb = (int(bg_hex[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        fr, fg, fb, br, bg, bb = 255, 255, 255, 11, 9, 18
+    r = round(fr * fg_alpha + br * (1 - fg_alpha))
+    g = round(fg * fg_alpha + bg * (1 - fg_alpha))
+    b = round(fb * fg_alpha + bb * (1 - fg_alpha))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+colors, font_family = load_theme()
+BG = rgba(colors["background"], PALETTE_DEFAULTS["background"], alpha=0.96)
+TEXT = rgba(colors["text"], PALETTE_DEFAULTS["text"])
+ACCENT = rgba(colors["prompt"], PALETTE_DEFAULTS["prompt"])
+BORDER = rgba(colors["border"], PALETTE_DEFAULTS["border"])
+ACCENT_DIM = rgba(colors["prompt"], PALETTE_DEFAULTS["prompt"], alpha=0.45)
+TEXT_MUTED = rgba(colors["text"], PALETTE_DEFAULTS["text"], alpha=0.65)
+TEXT_FAINT = rgba(colors["text"], PALETTE_DEFAULTS["text"], alpha=0.42)
+CARD_BG = mix(colors["text"], 0.045, "0b0912")
+CARD_HOVER = mix(colors["prompt"], 0.13, "0b0912")
+CARD_SELECTED = mix(colors["selection"], 0.55, "0b0912")
+INPUT_BG = mix(colors["text"], 0.075, "0b0912")
+PLACEHOLDER_BG = mix(colors["text"], 0.08, "0b0912")
+
+CSS = f"""
+window {{
+    background-color: transparent;
+}}
+.panel {{
+    background-color: {BG};
+    border: 1px solid {BORDER};
+    border-radius: 16px;
+    padding: 22px 24px 18px 24px;
+    font-family: "{font_family}";
+    font-size: 11pt;
+}}
+.header {{
+    margin-bottom: 16px;
+}}
+.title {{
+    font-size: 13pt;
+    font-weight: bold;
+    color: {ACCENT};
+}}
+.count {{
+    font-size: 9.5pt;
+    color: {TEXT_MUTED};
+    margin-left: 10px;
+}}
+.search {{
+    background-color: {INPUT_BG};
+    color: {TEXT};
+    border: 1px solid {ACCENT_DIM};
+    border-radius: 10px;
+    min-height: 34px;
+    padding: 4px 12px;
+}}
+.search:focus-within {{
+    border-color: {ACCENT};
+}}
+.card {{
+    background-color: {CARD_BG};
+    border: 1px solid transparent;
+    border-radius: 14px;
+    padding: 6px;
+    transition: transform 180ms cubic-bezier(0.22, 0.9, 0.3, 1),
+                border-color 180ms ease,
+                background-color 180ms ease,
+                box-shadow 180ms ease;
+}}
+.card:hover {{
+    transform: scale(1.065);
+    border-color: {ACCENT};
+    background-color: {CARD_HOVER};
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.38);
+}}
+.card.selected {{
+    border-color: {ACCENT};
+    background-color: {CARD_SELECTED};
+    box-shadow: 0 0 0 1px {ACCENT}, 0 10px 24px rgba(0, 0, 0, 0.30);
+}}
+.picture {{
+    background-color: {PLACEHOLDER_BG};
+    border-radius: 10px;
+}}
+.placeholder {{
+    font-size: 24pt;
+    color: {TEXT_FAINT};
+}}
+.caption {{
+    font-size: 9.5pt;
+    color: {TEXT_MUTED};
+    margin-top: 6px;
+}}
+.card:hover .caption, .card.selected .caption {{
+    color: {TEXT};
+}}
+.footer {{
+    margin-top: 12px;
+    font-size: 9pt;
+    color: {TEXT_FAINT};
+}}
+scrollbar slider {{
+    background-color: {ACCENT_DIM};
+    border-radius: 4px;
+    min-width: 6px;
+    min-height: 32px;
+}}
+scrolledwindow {{
+    background: transparent;
+    border: none;
+}}
+"""
+
+
+def list_wallpapers():
+    exts = (".png", ".jpg", ".jpeg", ".webp")
+    try:
+        names = sorted(
+            name for name in os.listdir(WALL_DIR)
+            if not name.startswith(".") and name.lower().endswith(exts)
+            and os.path.isfile(os.path.join(WALL_DIR, name))
+        )
+    except OSError:
+        return []
+    return [(os.path.join(WALL_DIR, name), name) for name in names]
+
+
+def thumb_path(path):
+    st = os.stat(path)
+    key = hashlib.sha1(
+        f"{os.path.basename(path)}|{int(st.st_mtime)}|{st.st_size}".encode()
+    ).hexdigest()[:20]
+    return os.path.join(THUMB_DIR, f"{key}.png")
+
+
+def start_thumbnail_jobs(items):
+    os.makedirs(THUMB_DIR, exist_ok=True)
+    pairs = []
+    for path, _ in items:
+        dest = thumb_path(path)
+        if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+            continue
+        fail = dest + ".fail"
+        if os.path.exists(fail):
+            try:
+                os.remove(fail)
+            except OSError:
+                pass
+            continue
+        pairs.append((path, dest))
+    if not pairs:
+        return None
+
+    tool = None
+    if shutil.which("magick"):
+        tool = "magick"
+    elif shutil.which("convert"):
+        tool = "convert"
+    elif shutil.which("ffmpeg"):
+        tool = "ffmpeg"
+    if tool is None:
+        return None
+
+    script = r'''
+make_thumb() {
+    local src="$1" dest="$2" tmp="${2}.tmp.$$.png"
+    rm -f "${dest}.fail"
+    if [[ -s "$dest" ]]; then
+        return 0
+    fi
+    if [[ "$TOOL" == "magick" || "$TOOL" == "convert" ]]; then
+        nice -n 10 timeout 15 "$TOOL" "${src}[0]" -define jpeg:size=768x768 \
+            -thumbnail '384x216^' -gravity center -extent 384x216 "$tmp" >/dev/null 2>&1 || true
+    else
+        nice -n 10 timeout 15 ffmpeg -loglevel error -y -i "$src" \
+            -vf 'scale=384:216:force_original_aspect_ratio=increase,crop=384:216' \
+            -frames:v 1 "$tmp" >/dev/null 2>&1 || true
+    fi
+    if [[ -s "$tmp" ]]; then
+        mv -f "$tmp" "$dest" 2>/dev/null || true
+    else
+        rm -f "$tmp" 2>/dev/null || true
+        : > "${dest}.fail" 2>/dev/null || true
+    fi
+}
+export -f make_thumb
+xargs -0 -r -n 2 -P 4 bash -c 'make_thumb "$1" "$2"' _
+'''
+    env = dict(os.environ, TOOL=tool)
+    try:
+        proc = subprocess.Popen(
+            ["bash", "-c", script],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+        )
+        data = b"".join(
+            src.encode() + b"\0" + dest.encode() + b"\0"
+            for src, dest in pairs
+        )
+        assert proc.stdin is not None
+        proc.stdin.write(data)
+        proc.stdin.close()
+    except Exception:
+        return None
+    return proc
+
+
+class Picker:
+    def __init__(self, items):
+        self.items = items
+        self.cards = []
+        self.card_paths = []
+        self.selected = None
+        self.result = None
+        self.pending = {}
+        self._poll_id = None
+
+        width, height = self._window_size()
+        self.columns = COLUMNS if width >= 1220 else 3
+        self.window = Gtk.Window()
+        self.window.set_title("wall-picker")
+        self.window.set_decorated(False)
+        self.window.set_resizable(False)
+        self.window.set_default_size(width, height)
+        GLib.set_prgname("wall-picker")
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS.encode("utf-8"))
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        panel.add_css_class("panel")
+        panel.set_vexpand(True)
+        panel.set_hexpand(True)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        header.add_css_class("header")
+        title = Gtk.Label(label="󰸉  Обои")
+        title.add_css_class("title")
+        self.count = Gtk.Label(label=str(len(items)))
+        self.count.add_css_class("count")
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        self.search = Gtk.SearchEntry()
+        self.search.add_css_class("search")
+        self.search.set_placeholder_text("Поиск…")
+        self.search.set_size_request(320, -1)
+        self.search.connect("search-changed", self._on_search)
+        header.append(title)
+        header.append(self.count)
+        header.append(spacer)
+        header.append(self.search)
+        panel.append(header)
+
+        self.flow = Gtk.FlowBox()
+        self.flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.flow.set_homogeneous(True)
+        self.flow.set_min_children_per_line(self.columns)
+        self.flow.set_max_children_per_line(self.columns)
+        self.flow.set_column_spacing(18)
+        self.flow.set_row_spacing(18)
+        self.flow.set_valign(Gtk.Align.START)
+        self.flow.set_halign(Gtk.Align.CENTER)
+
+        for path, name in items:
+            card = self._make_card(path, name)
+            self.cards.append(card)
+            self.card_paths.append(path)
+            self.flow.append(card)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_child(self.flow)
+        scrolled.set_vexpand(True)
+        scrolled.set_hexpand(True)
+        panel.append(scrolled)
+
+        footer = Gtk.Label(
+            label="Enter — применить   ·   стрелки — выбрать   ·   Esc — закрыть"
+        )
+        footer.add_css_class("footer")
+        footer.set_halign(Gtk.Align.START)
+        panel.append(footer)
+
+        self.window.set_child(panel)
+
+        key = Gtk.EventControllerKey()
+        key.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        key.connect("key-pressed", self._on_key)
+        self.window.add_controller(key)
+        self.window.connect("close-request", self._on_close)
+
+        if items:
+            self._select_index(0, scroll=False)
+
+    def _window_size(self):
+        try:
+            display = Gdk.Display.get_default()
+            monitors = display.get_monitors()
+            monitor = monitors.get_item(0)
+            geom = monitor.get_geometry()
+            return min(1360, max(980, geom.width - 140)), min(900, max(640, geom.height - 120))
+        except Exception:
+            return 1320, 860
+
+    def _make_card(self, path, name):
+        card = Gtk.FlowBoxChild()
+        card.add_css_class("card")
+        card.set_focusable(False)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        body.set_size_request(CARD_W, -1)
+
+        picture = Gtk.Picture()
+        picture.add_css_class("picture")
+        picture.set_size_request(CARD_W, CARD_H)
+        picture.set_content_fit(Gtk.ContentFit.COVER)
+
+        overlay = Gtk.Overlay()
+        overlay.set_size_request(CARD_W, CARD_H)
+        overlay.set_child(picture)
+        placeholder = Gtk.Label(label="󰸉")
+        placeholder.add_css_class("placeholder")
+        placeholder.set_halign(Gtk.Align.CENTER)
+        placeholder.set_valign(Gtk.Align.CENTER)
+        overlay.add_overlay(placeholder)
+
+        caption = Gtk.Label(label=name)
+        caption.add_css_class("caption")
+        caption.set_ellipsize(Pango.EllipsizeMode.END)
+        caption.set_max_width_chars(30)
+        caption.set_tooltip_text(name)
+        caption.set_xalign(0.0)
+
+        body.append(overlay)
+        body.append(caption)
+        card.set_child(body)
+
+        motion = Gtk.EventControllerMotion()
+        motion.connect("enter", self._on_hover_enter, card)
+        card.add_controller(motion)
+
+        click = Gtk.GestureClick()
+        click.connect("pressed", self._on_click, path)
+        card.add_controller(click)
+
+        dest = thumb_path(path)
+        if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+            self._load_texture(path, picture, placeholder)
+        else:
+            self.pending[path] = (picture, placeholder, dest)
+
+        return card
+
+    def _load_texture(self, path, picture, placeholder):
+        dest = thumb_path(path)
+        try:
+            texture = Gdk.Texture.new_from_filename(dest)
+        except Exception:
+            return False
+        picture.set_paintable(texture)
+        placeholder.set_visible(False)
+        return True
+
+    def _poll_thumbnails(self):
+        for path in list(self.pending):
+            picture, placeholder, dest = self.pending[path]
+            if os.path.exists(dest + ".fail"):
+                del self.pending[path]
+                continue
+            if not (os.path.isfile(dest) and os.path.getsize(dest) > 0):
+                continue
+            if self._load_texture(path, picture, placeholder):
+                del self.pending[path]
+        if not self.pending:
+            self._poll_id = None
+            return False
+        return True
+
+    def _on_hover_enter(self, _controller, _x, _y, card):
+        if card in self.cards:
+            self._select_index(self.cards.index(card), scroll=False)
+
+    def _on_click(self, _gesture, _n_press, _x, _y, path):
+        self._choose(path)
+
+    def _visible_cards(self):
+        return [card for card in self.cards if card.get_visible()]
+
+    def _select_index(self, index, scroll=True):
+        visible = self._visible_cards()
+        if not visible:
+            self.selected = None
+            return
+        index = max(0, min(index, len(visible) - 1))
+        card = visible[index]
+        if self.selected is not None and self.selected is not card:
+            self.selected.remove_css_class("selected")
+        self.selected = card
+        card.add_css_class("selected")
+        if scroll:
+            self._scroll_to(card)
+
+    def _selected_index(self, visible):
+        if self.selected in visible:
+            return visible.index(self.selected)
+        return 0
+
+    def _scroll_to(self, card):
+        try:
+            ok, alloc = card.compute_bounds(self.flow)
+            if not ok:
+                return
+            scrolled = self.flow.get_ancestor(Gtk.ScrolledWindow)
+            if scrolled is None:
+                return
+            vadj = scrolled.get_vadjustment()
+            top = alloc.get_y()
+            bottom = top + alloc.get_height()
+            value = vadj.get_value()
+            page = vadj.get_page_size()
+            if top < value:
+                vadj.set_value(top)
+            elif bottom > value + page:
+                vadj.set_value(bottom - page)
+        except Exception:
+            pass
+
+    def _move_selection(self, delta):
+        visible = self._visible_cards()
+        if not visible:
+            return
+        current = self._selected_index(visible)
+        self._select_index(current + delta, scroll=True)
+
+    def _on_search(self, entry):
+        query = entry.get_text().strip().casefold()
+        shown = 0
+        for card, path in zip(self.cards, self.card_paths):
+            name = os.path.basename(path).casefold()
+            visible = query in name
+            card.set_visible(visible)
+            if visible:
+                shown += 1
+        if query:
+            self.count.set_text(f"{shown} / {len(self.cards)}")
+        else:
+            self.count.set_text(str(len(self.cards)))
+        if self.selected is not None and not self.selected.get_visible():
+            self.selected.remove_css_class("selected")
+            self.selected = None
+        if self.selected is None:
+            visible = self._visible_cards()
+            if visible:
+                self._select_index(0, scroll=False)
+        else:
+            self._scroll_to(self.selected)
+
+    def _on_key(self, _controller, keyval, _keycode, _state):
+        if keyval == Gdk.KEY_Escape:
+            self._choose(None)
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if self.selected is not None:
+                idx = self.cards.index(self.selected)
+                self._choose(self.card_paths[idx])
+            return True
+        if keyval == Gdk.KEY_Down:
+            self._move_selection(self.columns)
+            return True
+        if keyval == Gdk.KEY_Up:
+            self._move_selection(-self.columns)
+            return True
+        if keyval == Gdk.KEY_Right:
+            self._move_selection(1)
+            return True
+        if keyval == Gdk.KEY_Left:
+            self._move_selection(-1)
+            return True
+        return False
+
+    def _on_close(self, _window):
+        if self.result is None:
+            self.result = ""
+        self.loop.quit()
+        return True
+
+    def _choose(self, path):
+        self.result = path or ""
+        self.window.close()
+
+    def run(self):
+        self.loop = GLib.MainLoop()
+        self.window.present()
+        GLib.idle_add(self._focus_search)
+        if self.pending:
+            self._poll_id = GLib.timeout_add(120, self._poll_thumbnails)
+        self.loop.run()
+        if self._poll_id is not None:
+            GLib.source_remove(self._poll_id)
+        return self.result
+
+    def _focus_search(self):
+        self.search.grab_focus()
+        return False
+
+
+def main():
+    items = list_wallpapers()
+    if not items:
+        return 0
+    os.makedirs(THUMB_DIR, exist_ok=True)
+    start_thumbnail_jobs(items)
+    picker = Picker(items)
+    result = picker.run()
+    if result:
+        print(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

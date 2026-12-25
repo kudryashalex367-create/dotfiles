@@ -1,84 +1,526 @@
 #!/usr/bin/env bash
-set -euo pipefail
+# Центр управления (Quick Settings) на нативном Fuzzel.
+set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/hub"
+mkdir -p "$CACHE_DIR" 2>/dev/null || true
 
-run_menu() {
-    local target="$1"
+ACTIVE_PLAYER=""
 
-    if [[ -x "$HOME/.local/bin/$target" ]]; then
-        "$HOME/.local/bin/$target" || true
-    elif [[ -x "$SCRIPT_DIR/$target" ]]; then
-        "$SCRIPT_DIR/$target" || true
-    elif command -v "$target" >/dev/null 2>&1; then
-        "$target" || true
-    elif [[ "$target" == "audio-menu" ]]; then
-        if [[ -x "$HOME/.local/bin/audio-sink-menu" ]]; then
-            "$HOME/.local/bin/audio-sink-menu" || true
-        elif [[ -x "$SCRIPT_DIR/audio-sink-menu" ]]; then
-            "$SCRIPT_DIR/audio-sink-menu" || true
-        elif command -v audio-sink-menu >/dev/null 2>&1; then
-            audio-sink-menu || true
+# ── общие помощники ─────────────────────────────────────────────────────────
+notify() {
+    notify-send -a "${2:-Центр управления}" "$1" 2>/dev/null || true
+}
+
+bar() {
+    local pct="${1:-0}" width="${2:-10}" filled empty
+    (( pct < 0 )) && pct=0
+    (( pct > 100 )) && pct=100
+    filled=$(( pct * width / 100 ))
+    empty=$(( width - filled ))
+    printf -v filled '%*s' "$filled" ''
+    printf -v empty '%*s' "$empty" ''
+    printf '%s%s' "${filled// /━}" "${empty// /─}"
+}
+
+volume_icon() {
+    if (( VOL_MUTED )); then
+        printf '󰖁'
+    elif (( VOL_PCT < 35 )); then
+        printf '󰕿'
+    elif (( VOL_PCT < 70 )); then
+        printf '󰖀'
+    else
+        printf '󰕾'
+    fi
+}
+
+wifi_icon() {
+    case "$WIFI_STATE" in
+        подключено*) printf '󰤨' ;;
+        выключен*) printf '󰤭' ;;
+        *) printf '󰤯' ;;
+    esac
+}
+
+bluetooth_icon() {
+    case "$BT_STATE" in
+        включён*) printf '󰂯' ;;
+        *) printf '󰂲' ;;
+    esac
+}
+
+fmt_ms() {
+    local us="${1:-0}"
+    [[ "$us" =~ ^[0-9]+([.][0-9]+)?$ ]] || { printf '0:00'; return; }
+    awk -v us="$us" 'BEGIN { s=int(us/1000000); if (s<0) s=0; printf "%d:%02d", int(s/60), s%60 }'
+}
+
+# ── громкость ───────────────────────────────────────────────────────────────
+VOL_PCT=0
+VOL_MUTED=0
+
+refresh_volume() {
+    local raw pct muted
+    VOL_PCT=0
+    VOL_MUTED=0
+    if command -v wpctl >/dev/null 2>&1; then
+        raw=$(LC_ALL=C wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
+        if [[ -n "$raw" ]]; then
+            pct=$(awk '/Volume:/{printf "%d", $2*100}' <<<"$raw")
+            [[ "$raw" == *MUTED* ]] && muted=1 || muted=0
+            VOL_PCT="${pct:-0}"
+            VOL_MUTED="$muted"
+            return
+        fi
+    fi
+    if command -v pactl >/dev/null 2>&1; then
+        pct=$(LC_ALL=C pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | grep -oE '[0-9]+%' | head -n1 | tr -d '%' || true)
+        VOL_PCT="${pct:-0}"
+        if LC_ALL=C pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null | grep -qi yes; then VOL_MUTED=1; fi
+    fi
+}
+
+adjust_volume() {
+    if command -v wpctl >/dev/null 2>&1; then
+        wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ "$1" 2>/dev/null || true
+    elif command -v pactl >/dev/null 2>&1; then
+        pactl set-sink-volume @DEFAULT_SINK@ "$1" 2>/dev/null || true
+    fi
+}
+
+toggle_sink_mute() {
+    if command -v wpctl >/dev/null 2>&1; then
+        wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle 2>/dev/null || true
+    elif command -v pactl >/dev/null 2>&1; then
+        pactl set-sink-mute @DEFAULT_SINK@ toggle 2>/dev/null || true
+    fi
+}
+
+# ── микрофон ────────────────────────────────────────────────────────────────
+is_mic_muted() {
+    if command -v pactl >/dev/null 2>&1 && LC_ALL=C pactl get-source-mute @DEFAULT_SOURCE@ 2>/dev/null | grep -qi yes; then
+        return 0
+    fi
+    if command -v wpctl >/dev/null 2>&1 && LC_ALL=C wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | grep -qi MUTED; then
+        return 0
+    fi
+    return 1
+}
+
+toggle_mic() {
+    if command -v wpctl >/dev/null 2>&1; then
+        wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle 2>/dev/null || pactl set-source-mute @DEFAULT_SOURCE@ toggle 2>/dev/null || true
+    elif command -v pactl >/dev/null 2>&1; then
+        pactl set-source-mute @DEFAULT_SOURCE@ toggle 2>/dev/null || true
+    fi
+    if is_mic_muted; then
+        notify "󰍭 Микрофон выключен" "Аудио"
+    else
+        notify "󰍬 Микрофон включён" "Аудио"
+    fi
+}
+
+# ── состояние Wi-Fi / Bluetooth ─────────────────────────────────────────────
+WIFI_STATE=""
+BT_STATE=""
+
+refresh_network_state() {
+    local radio ssid
+    WIFI_STATE="недоступен"
+    if command -v nmcli >/dev/null 2>&1; then
+        radio=$(LC_ALL=C timeout 0.8 nmcli radio wifi 2>/dev/null || true)
+        if [[ "$radio" != enabled ]]; then
+            WIFI_STATE="выключен"
+        else
+            ssid=$(LC_ALL=C timeout 0.8 nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device 2>/dev/null \
+                | awk -F: '$2=="wifi" && $3=="connected" { $1="";$2="";$3=""; sub(/^:::/,""); print; exit }')
+            if [[ -n "$ssid" ]]; then WIFI_STATE="подключено · $ssid"; else WIFI_STATE="не подключено"; fi
+        fi
+    fi
+
+    BT_STATE="недоступен"
+    if command -v bluetoothctl >/dev/null 2>&1; then
+        local show
+        show=$(LC_ALL=C timeout 0.8 bluetoothctl show 2>/dev/null || true)
+        if [[ "$show" == *"Powered: yes"* ]]; then
+            local conn=0
+            conn=$(LC_ALL=C timeout 0.8 bluetoothctl devices Connected 2>/dev/null | grep -c '^Device ' || true)
+            if (( conn > 0 )); then BT_STATE="включён · подключено $conn"; else BT_STATE="включён"; fi
+        elif [[ "$show" == *"Powered: no"* ]]; then
+            BT_STATE="выключен"
         fi
     fi
 }
 
+# ── плеер ───────────────────────────────────────────────────────────────────
+P_STATUS=""
+P_ARTIST=""
+P_TITLE=""
+P_LEN=""
+P_POS=""
+P_ART=""
+P_COVER=""
+
+player_cmd() {
+    local -a args=()
+    [[ -n "$ACTIVE_PLAYER" ]] && args=(-p "$ACTIVE_PLAYER")
+    playerctl "${args[@]}" "$@" 2>/dev/null || true
+}
+
+refresh_player() {
+    P_STATUS="" P_ARTIST="" P_TITLE="" P_LEN="" P_POS="" P_ART="" P_COVER=""
+    command -v playerctl >/dev/null 2>&1 || return 0
+
+    local raw
+    if [[ -n "$ACTIVE_PLAYER" ]]; then
+        raw=$(playerctl -p "$ACTIVE_PLAYER" metadata --format $'{{status}}\x1f{{artist}}\x1f{{title}}\x1f{{mpris:length}}\x1f{{position}}\x1f{{mpris:artUrl}}' 2>/dev/null || true)
+    else
+        raw=$(playerctl metadata --format $'{{status}}\x1f{{artist}}\x1f{{title}}\x1f{{mpris:length}}\x1f{{position}}\x1f{{mpris:artUrl}}' 2>/dev/null || true)
+    fi
+    [[ -n "$raw" ]] || return 0
+
+    IFS=$'\x1f' read -r P_STATUS P_ARTIST P_TITLE P_LEN P_POS P_ART <<<"$raw"
+    P_STATUS="${P_STATUS//$'\n'/ }"
+    P_ARTIST="${P_ARTIST//$'\n'/ }"
+    P_TITLE="${P_TITLE//$'\n'/ }"
+    P_ART="${P_ART//$'\n'/ }"
+    P_COVER="$(art_icon "$P_ART")"
+}
+
+art_icon() {
+    local url="${1:-}" src="" dest key
+    [[ -n "$url" ]] || return 0
+    if [[ "$url" == file://* ]]; then
+        src="${url#file://}"
+        printf -v src '%b' "${src//%/\\x}"
+    else
+        return 0
+    fi
+    [[ -f "$src" ]] || return 0
+    case "${src,,}" in
+        *.png|*.svg) printf '%s' "$src"; return 0 ;;
+    esac
+
+    key=$(printf '%s' "$url" | cksum | awk '{print $1}')
+    dest="$CACHE_DIR/art-$key.png"
+    if [[ ! -f "$dest" ]]; then
+        if command -v magick >/dev/null 2>&1; then
+            timeout 1 magick "${src}[0]" -thumbnail '128x128^' -gravity center -extent 128x128 "$dest" 2>/dev/null || true
+        elif command -v convert >/dev/null 2>&1; then
+            timeout 1 convert "${src}[0]" -thumbnail '128x128^' -gravity center -extent 128x128 "$dest" 2>/dev/null || true
+        elif command -v ffmpeg >/dev/null 2>&1; then
+            timeout 1 ffmpeg -loglevel error -y -i "$src" -vf 'scale=128:128:force_original_aspect_ratio=increase,crop=128:128' -frames:v 1 "$dest" 2>/dev/null || true
+        fi
+    fi
+    [[ -f "$dest" ]] && printf '%s' "$dest"
+}
+
+player_can_control() {
+    [[ -n "$P_STATUS" ]]
+}
+
+# ── аудиоустройства (для подпунктов) ────────────────────────────────────────
+list_sinks() {
+    local def
+    def=$(LC_ALL=C pactl get-default-sink 2>/dev/null || true)
+    LC_ALL=C pactl list sinks 2>/dev/null | awk -v def="$def" '
+        function flush_entry() {
+            if (name != "") {
+                mark = (name == def) ? "󰄬  " : "   "
+                if (desc == "") desc = name
+                printf "%s%s (%s)\n", mark, desc, name
+            }
+            name = ""; desc = ""
+        }
+        /^[[:space:]]*Sink #[0-9]+/ { flush_entry() }
+        /^[[:space:]]*Name:[[:space:]]*/ { sub(/^[[:space:]]*Name:[[:space:]]*/, ""); name = $0 }
+        /^[[:space:]]*Description:[[:space:]]*/ { sub(/^[[:space:]]*Description:[[:space:]]*/, ""); desc = $0 }
+        END { flush_entry() }
+    '
+}
+
+list_sources() {
+    local def
+    def=$(LC_ALL=C pactl get-default-source 2>/dev/null || true)
+    LC_ALL=C pactl list sources 2>/dev/null | awk -v def="$def" '
+        function flush_entry() {
+            if (name != "" && name !~ /\.monitor$/) {
+                mark = (name == def) ? "󰄬  " : "   "
+                if (desc == "") desc = name
+                printf "%s%s (%s)\n", mark, desc, name
+            }
+            name = ""; desc = ""
+        }
+        /^[[:space:]]*Source #[0-9]+/ { flush_entry() }
+        /^[[:space:]]*Name:[[:space:]]*/ { sub(/^[[:space:]]*Name:[[:space:]]*/, ""); name = $0 }
+        /^[[:space:]]*Description:[[:space:]]*/ { sub(/^[[:space:]]*Description:[[:space:]]*/, ""); desc = $0 }
+        END { flush_entry() }
+    '
+}
+
+set_sink() {
+    local name="$1" desc="${2:-$1}"
+    pactl set-default-sink "$name" 2>/dev/null || true
+    pactl list short sink-inputs 2>/dev/null | awk '{print $1}' | while read -r id; do
+        [[ -n "$id" ]] && pactl move-sink-input "$id" "$name" 2>/dev/null || true
+    done
+    notify "$desc" "Аудио"
+}
+
+set_source() {
+    local name="$1" desc="${2:-$1}"
+    pactl set-default-source "$name" 2>/dev/null || true
+    pactl list short source-outputs 2>/dev/null | awk '{print $1}' | while read -r id; do
+        [[ -n "$id" ]] && pactl move-source-output "$id" "$name" 2>/dev/null || true
+    done
+    notify "$desc" "Аудио"
+}
+
+# ── построение меню ─────────────────────────────────────────────────────────
+KEYS=()
+LABELS=()
+ICONS=()
+SUBMAP=()
+
+add_row() {
+    KEYS+=("$1")
+    LABELS+=("$2")
+    ICONS+=("${3:-}")
+}
+
+build_main() {
+    local clock
+    clock="$(date '+%H:%M')  ·  $(date '+%a, %d %b')"
+    PROMPT="󰒓  Центр управления ❯ "
+
+    refresh_player
+    local progress=""
+    if [[ -n "$P_TITLE" && -n "$P_LEN" ]]; then
+        local pct
+        pct=$(awk -v p="${P_POS:-0}" -v l="${P_LEN:-0}" 'BEGIN { if (l > 0) printf "%d", p * 100 / l; else print 0 }')
+        progress="$(fmt_ms "$P_POS")  $(bar "$pct" 16)  $(fmt_ms "$P_LEN")"
+    fi
+    if [[ -n "$progress" ]]; then
+        MESG="󰥔  $clock"$'\n'"    $progress"
+    else
+        MESG="󰥔  $clock"
+    fi
+
+    add_row "hdr_player" "󰎆  Плеер"
+
+    local card label play_label
+    if [[ -n "$P_TITLE" ]]; then
+        label="${P_ARTIST:+$P_ARTIST — }$P_TITLE"
+        (( ${#label} > 40 )) && label="${label:0:39}…"
+        card="$label"
+    elif player_can_control; then
+        card="Нет метаданных"
+    else
+        card="Нет активного плеера"
+    fi
+    add_row "player_card" "$card" "${P_COVER:-}"
+
+    if [[ "$P_STATUS" == "Playing" ]]; then
+        play_label="󰏤  Пауза"
+    else
+        play_label="󰐊  Играть"
+    fi
+    add_row "player_prev" "󰒮  Предыдущий"
+    add_row "player_toggle" "$play_label"
+    add_row "player_next" "󰒭  Следующий"
+
+    refresh_volume
+    local vicon vmute=""
+    vicon="$(volume_icon)"
+    (( VOL_MUTED )) && vmute="  ·  выкл"
+    add_row "volume_open" "$vicon  Громкость  ${VOL_PCT}%${vmute}    $(bar "$VOL_PCT" 10)"
+
+    add_row "hdr_net" "󰖩  Сеть"
+    add_row "wifi" "$(wifi_icon)  Wi-Fi  ·  $WIFI_STATE"
+    add_row "bluetooth" "$(bluetooth_icon)  Bluetooth  ·  $BT_STATE"
+
+    add_row "hdr_audio" "󰕾  Аудио"
+    local mic_state="вкл"
+    is_mic_muted && mic_state="выкл"
+    add_row "audio_open" "󰓃  Звук и микрофоны  ·  микрофон $mic_state"
+
+    add_row "hdr_system" "󰒓  Система"
+    add_row "rec" "󰕧  Запись экрана"
+    add_row "telegram_theme" "󰏘  Тема Telegram"
+    add_row "power" "󰐥  Питание и сессия"
+}
+
+build_volume() {
+    refresh_volume
+    PROMPT="󰕾  Громкость ❯ "
+    MESG="$(bar "$VOL_PCT" 16)  ${VOL_PCT}%$([[ $VOL_MUTED -eq 1 ]] && printf '  ·  выключен')"
+    add_row "back" "󰁍  Назад"
+    add_row "vol_down" "󰝞  Тише  −5%"
+    add_row "vol_mute" "$([[ $VOL_MUTED -eq 1 ]] && echo "󰖁  Включить звук" || echo "󰕾  Выключить звук")"
+    add_row "vol_up" "󰝝  Громче  +5%"
+}
+
+build_audio() {
+    refresh_volume
+    PROMPT="󰓃  Звук и микрофоны ❯ "
+    local mic_state="вкл"
+    is_mic_muted && mic_state="выкл"
+    MESG="Громкость ${VOL_PCT}%  $(bar "$VOL_PCT" 12)  ·  микрофон $mic_state"
+    add_row "back" "󰁍  Назад"
+    add_row "mic_toggle" "󰍬  Микрофон  ·  $mic_state"
+    add_row "sink_open" "󰓃  Выход звука"
+    add_row "source_open" "󰍬  Вход звука"
+}
+
+SINK_NAMES=()
+SINK_LABELS=()
+build_sink() {
+    PROMPT="󰓃  Выход звука ❯ "
+    MESG="Текущий выход: $(LC_ALL=C pactl get-default-sink 2>/dev/null || true)"
+    add_row "back_audio" "󰁍  Назад"
+    local line name
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        name="${line##* (}"; name="${name%)}"
+        SINK_NAMES+=("$name")
+        SINK_LABELS+=("$line")
+        add_row "sink:$name" "$line"
+    done < <(list_sinks)
+}
+
+SOURCE_NAMES=()
+build_source() {
+    PROMPT="󰍬  Вход звука ❯ "
+    MESG="Текущий вход: $(LC_ALL=C pactl get-default-source 2>/dev/null || true)"
+    add_row "back_audio" "󰁍  Назад"
+    local line name
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        name="${line##* (}"; name="${name%)}"
+        SOURCE_NAMES+=("$name")
+        add_row "source:$name" "$line"
+    done < <(list_sources)
+}
+
+build_players() {
+    PROMPT="󰎆  Выбор плеера ❯ "
+    MESG="Сейчас: ${ACTIVE_PLAYER:-по умолчанию}"
+    add_row "back" "󰁍  Назад"
+    local p
+    while IFS= read -r p; do
+        [[ -n "$p" ]] || continue
+        if [[ "$p" == "$ACTIVE_PLAYER" ]]; then
+            add_row "player:$p" "󰄬  $p"
+        else
+            add_row "player:$p" "   $p"
+        fi
+    done < <(playerctl -l 2>/dev/null || true)
+}
+
+build_view() {
+    KEYS=(); LABELS=(); ICONS=()
+    case "$1" in
+        main) build_main ;;
+        volume) build_volume ;;
+        audio) build_audio ;;
+        sink) build_sink ;;
+        source) build_source ;;
+        players) build_players ;;
+    esac
+}
+
+render_menu() {
+    local select_index=-1 i pct icon
+    local -a args=(fuzzel -d --index --only-match -w 54 -l "${#LABELS[@]}" --prompt="$PROMPT" --mesg="$MESG" --mesg-mode=wrap --keyboard-focus="${HUB_KEYBOARD_FOCUS:-exclusive}")
+    if [[ -n "${SELECTED_KEY:-}" ]]; then
+        for i in "${!KEYS[@]}"; do
+            if [[ "${KEYS[$i]}" == "$SELECTED_KEY" ]]; then select_index=$i; break; fi
+        done
+        (( select_index >= 0 )) && args+=(--select-index "$select_index")
+    fi
+    {
+        for i in "${!LABELS[@]}"; do
+            icon="${ICONS[$i]}"
+            if [[ -n "$icon" ]]; then
+                printf '%s\0icon\x1f%s\n' "${LABELS[$i]}" "$icon"
+            else
+                printf '%s\n' "${LABELS[$i]}"
+            fi
+        done
+    } | "${args[@]}" 2>/dev/null
+}
+
+# ── главный цикл ────────────────────────────────────────────────────────────
 main() {
+    local view="main" selected_idx key choice
     while true; do
-        local choice
-        choice=$(printf "%s\n" \
-            "󰤨 Сеть Wi-Fi" \
-            "󰂯 Устройства Bluetooth" \
-            "󰕾 Звук и микрофоны" \
-            "󰝚 Музыка и плееры" \
-            "󰕧 Запись экрана" \
-            "󰧑 Лимиты AGY" \
-            "󰒱 Применить тему Telegram" \
-            "󰭹 Telegram" \
-            "󰌌 Шпаргалка по хоткеям" \
-            "󰐥 Питание и сессия" \
-            | fuzzel -d -p "󱗼 Центр управления ❯ " -l 10 -w 32 || true)
+        refresh_network_state
+        build_view "$view"
+        selected_idx="$(render_menu)"
+        if [[ -z "$selected_idx" ]]; then
+            if [[ "$view" == "main" ]]; then exit 0; fi
+            view="main"; SELECTED_KEY=""; continue
+        fi
+        [[ "$selected_idx" =~ ^[0-9]+$ ]] || exit 0
+        key="${KEYS[$selected_idx]:-}"
+        SELECTED_KEY="$key"
 
-        [[ -z "$choice" ]] && exit 0
-
-        case "$choice" in
-            "󰤨 Сеть Wi-Fi")
-                run_menu "wifi-menu"
+        case "$key" in
+            hdr_*) ;;
+            back) view="main"; SELECTED_KEY=""; continue ;;
+            back_audio) view="audio"; SELECTED_KEY=""; continue ;;
+            player_card)
+                local count
+                count=$(playerctl -l 2>/dev/null | grep -c . || true)
+                if (( count > 1 )); then view="players"; SELECTED_KEY=""; fi
                 ;;
-            "󰂯 Устройства Bluetooth")
-                run_menu "bluetooth-menu"
+            player:*) ACTIVE_PLAYER="${key#player:}"; view="main"; SELECTED_KEY="player_card" ;;
+            player_prev) player_cmd previous; sleep 0.08 ;;
+            player_toggle) player_cmd play-pause; sleep 0.08 ;;
+            player_next) player_cmd next; sleep 0.08 ;;
+            volume_open) view="volume"; SELECTED_KEY="vol_up" ;;
+            vol_up) adjust_volume "5%+"; sleep 0.03 ;;
+            vol_down) adjust_volume "5%-"; sleep 0.03 ;;
+            vol_mute) toggle_sink_mute; sleep 0.03 ;;
+            audio_open) view="audio"; SELECTED_KEY="mic_toggle" ;;
+            mic_toggle) toggle_mic; sleep 0.03 ;;
+            sink_open) SINK_NAMES=(); SINK_LABELS=(); view="sink"; SELECTED_KEY="" ;;
+            source_open) SOURCE_NAMES=(); view="source"; SELECTED_KEY="" ;;
+            sink:*)
+                name="${key#sink:}"; desc=""
+                for i in "${!SINK_NAMES[@]}"; do
+                    if [[ "${SINK_NAMES[$i]}" == "$name" ]]; then
+                        desc="${SINK_LABELS[$i]% (*}"; desc="${desc#󰄬  }"; desc="${desc#   }"; break
+                    fi
+                done
+                set_sink "$name" "${desc:-$name}"
+                view="audio"; SELECTED_KEY="sink_open"
                 ;;
-            "󰕾 Звук и микрофоны")
-                run_menu "audio-menu"
+            source:*)
+                name="${key#source:}"
+                set_source "$name" "$name"
+                view="audio"; SELECTED_KEY="source_open"
                 ;;
-            "󰝚 Музыка и плееры")
-                run_menu "media-menu"
+            wifi)
+                exec "$HOME/.local/bin/wifi-menu"
                 ;;
-            "󰕧 Запись экрана")
-                run_menu "rec-toggle"
+            bluetooth)
+                exec "$HOME/.local/bin/bluetooth-menu"
+                ;;
+            rec)
+                "$HOME/.local/bin/rec-toggle" || true
                 exit 0
                 ;;
-            "󰧑 Лимиты AGY")
-                run_menu "agy-limits"
-                ;;
-            "󰒱 Применить тему Telegram")
+            telegram_theme)
                 if [[ -x "$HOME/.local/bin/telegram-theme-pack" ]]; then
                     "$HOME/.local/bin/telegram-theme-pack" --open || true
                 fi
-                ;;
-            "󰭹 Telegram")
-                if [[ -x /usr/bin/Telegram ]]; then
-                    /usr/bin/Telegram >/dev/null 2>&1 &
-                elif command -v telegram-desktop >/dev/null 2>&1; then
-                    telegram-desktop >/dev/null 2>&1 &
-                fi
                 exit 0
                 ;;
-            "󰌌 Шпаргалка по хоткеям")
-                run_menu "keybinds"
-                ;;
-            "󰐥 Питание и сессия")
-                run_menu "powermenu"
+            power)
+                "$HOME/.local/bin/powermenu" || true
+                exit 0
                 ;;
             *)
                 exit 0
