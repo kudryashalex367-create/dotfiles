@@ -10,6 +10,9 @@ plugins=(git zsh-autosuggestions zsh-syntax-highlighting)
 
 source $ZSH/oh-my-zsh.sh
 
+# Неквотированные URL с ? (например, youtu.be/...?si=...) не должны ломать glob
+setopt no_nomatch
+
 # ── Useful Aliases ───────────────────────────────────────────────
 # ── yt-dlp: прогресс и итоги ошибок ─────────────────────────────
 _ytp_progress_template=$'download:__YTP__\t%(progress._percent_str)s\t%(progress._downloaded_bytes_str)s\t%(progress._total_bytes_str)s\t%(progress._total_bytes_estimate_str)s\t%(progress._speed_str)s\t%(progress._eta_str)s\t%(info.title)s'
@@ -42,25 +45,31 @@ _ytp_size_ok() {
 }
 
 _ytp_remaining() {
-    local dl="$1" tot="$2"
+    local dl="$1" tot="$2" dn tn unit r
+    local LC_NUMERIC=C
     _ytp_size_ok "$dl" && _ytp_size_ok "$tot" || return 0
-    awk -v dl="$dl" -v tot="$tot" 'BEGIN {
-        m[""]=1; m["K"]=1024; m["M"]=1048576; m["G"]=1073741824
-        m["T"]=1099511627776; m["P"]=1125899906842624
-        n=dl; sub(/[A-Za-z]+$/, "", n); u=dl; sub(/^[0-9.]+/, "", u); sub(/i?B$/, "", u)
-        d=n*m[u]
-        n=tot; sub(/[A-Za-z]+$/, "", n); u=tot; sub(/^[0-9.]+/, "", u); sub(/i?B$/, "", u)
-        t=n*m[u]
-        r=t-d; if (r<=0) exit
-        split("B KiB MiB GiB TiB PiB", names, " ")
-        u1=1; u2=1024; u3=1048576; u4=1073741824; u5=1099511627776; u6=1125899906842624
-        if (r>=u6) { printf "%.2f%s", r/u6, names[6] }
-        else if (r>=u5) { printf "%.2f%s", r/u5, names[5] }
-        else if (r>=u4) { printf "%.2f%s", r/u4, names[4] }
-        else if (r>=u3) { printf "%.2f%s", r/u3, names[3] }
-        else if (r>=u2) { printf "%.2f%s", r/u2, names[2] }
-        else { printf "%.0f%s", r, names[1] }
-    }'
+    dn=${dl%%[A-Za-z]*}; unit=${dl#"$dn"}
+    [[ "$unit" == *iB ]] && unit="${unit%iB}" || unit="${unit%B}"
+    case "$unit" in
+        K) dn=$(( dn * 1024 ));; M) dn=$(( dn * 1048576 ));;
+        G) dn=$(( dn * 1073741824 ));; T) dn=$(( dn * 1099511627776 ));;
+        P) dn=$(( dn * 1125899906842624 ));;
+    esac
+    tn=${tot%%[A-Za-z]*}; unit=${tot#"$tn"}
+    [[ "$unit" == *iB ]] && unit="${unit%iB}" || unit="${unit%B}"
+    case "$unit" in
+        K) tn=$(( tn * 1024 ));; M) tn=$(( tn * 1048576 ));;
+        G) tn=$(( tn * 1073741824 ));; T) tn=$(( tn * 1099511627776 ));;
+        P) tn=$(( tn * 1125899906842624 ));;
+    esac
+    r=$(( tn - dn ))
+    (( r > 0 )) || return 0
+    if (( r >= 1125899906842624 )); then printf '%.2fPiB' $(( r / 1125899906842624.0 ))
+    elif (( r >= 1099511627776 )); then printf '%.2fTiB' $(( r / 1099511627776.0 ))
+    elif (( r >= 1073741824 )); then printf '%.2fGiB' $(( r / 1073741824.0 ))
+    elif (( r >= 1048576 )); then printf '%.2fMiB' $(( r / 1048576.0 ))
+    elif (( r >= 1024 )); then printf '%.2fKiB' $(( r / 1024.0 ))
+    else printf '%.0fB' "$r"; fi
 }
 
 _ytp_speed_ok() {

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -29,6 +30,31 @@ STATE_DIR = os.path.join(XDG_CACHE, "wall-colors")
 THUMB_DIR = os.path.join(STATE_DIR, "thumbs-hd")
 
 INSTANCE_LOCK = None
+
+
+def mango_ipc(cmd):
+    path = os.environ.get("MANGO_INSTANCE_SIGNATURE")
+    if not path:
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.25)
+            sock.connect(path)
+            sock.sendall((cmd + "\n").encode())
+            data = b""
+            while b"\n" not in data:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError:
+        return None
+    if not data:
+        return None
+    try:
+        return json.loads(data.split(b"\n", 1)[0].decode())
+    except Exception:
+        return None
 
 
 def acquire_instance_lock():
@@ -659,56 +685,19 @@ class Picker:
         return True
 
     def _anchor_guard_worker(self, cid, anchor_x, anchor_y):
-        try:
-            proc = subprocess.Popen(
-                ["mmsg", "watch", "client", str(cid)],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL, text=True,
-            )
-        except Exception:
-            return
-        self._guard_proc = proc
-        last_move = 0.0
-        try:
-            for line in proc.stdout:
-                if self._guard_stop.is_set():
-                    break
-                try:
-                    data = json.loads(line)
-                except Exception:
-                    continue
-                x, y = data.get("x"), data.get("y")
-                if x is None or y is None:
-                    continue
-                if x == anchor_x and y == anchor_y:
-                    continue
-                now = time.monotonic()
-                if now - last_move < 0.05:
-                    continue
-                last_move = now
-                try:
-                    subprocess.run(
-                        ["mmsg", "dispatch", f"movewin,{anchor_x},{anchor_y}",
-                         f"client,{cid}"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        stdin=subprocess.DEVNULL, timeout=0.4,
-                    )
-                except Exception:
-                    pass
-        finally:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        while not self._guard_stop.wait(0.02):
+            info = mango_ipc(f"get client {cid}")
+            if not isinstance(info, dict):
+                continue
+            x, y = info.get("x"), info.get("y")
+            if not isinstance(x, int) or not isinstance(y, int):
+                continue
+            if x == anchor_x and y == anchor_y:
+                continue
+            mango_ipc(f"dispatch movewin,{anchor_x},{anchor_y} client,{cid}")
 
     def _stop_anchor_guard(self):
         self._guard_stop.set()
-        if self._guard_proc is not None:
-            try:
-                self._guard_proc.terminate()
-            except Exception:
-                pass
-            self._guard_proc = None
 
     def _on_close(self, _window):
         if self.result is None:
