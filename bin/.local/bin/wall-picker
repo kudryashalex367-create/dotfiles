@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 
 SCRIPT_DIR="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
+
+# Один экземпляр окна: повторный вызов, пока выбор обоев открыт, ничего не делает.
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+WALL_PICKER_LOCK="$RUNTIME_DIR/wall-picker.lock"
+if command -v flock >/dev/null 2>&1; then
+    if exec 9>"$WALL_PICKER_LOCK" 2>/dev/null; then
+        flock -n 9 || exit 0
+        export WALL_PICKER_LOCKED=1
+    fi
+fi
+
 WALL_DIR="$HOME/wallpapers"
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/wall-colors"
 THUMB_DIR="$STATE_DIR/thumbs"
@@ -30,13 +41,14 @@ schedule_palette() {
     printf '%s\n' "$wall" > "$PALETTE_PENDING" 2>/dev/null || true
 
     if ! command -v flock >/dev/null 2>&1; then
-        ( sleep 0.9; run_palette "$wall" ) &
+        ( exec 9>&-; sleep 0.9; run_palette "$wall" ) &
         return 0
     fi
 
     (
-        exec 9>"$PALETTE_LOCK"
-        flock -x 9
+        exec 9>&-
+        exec 8>"$PALETTE_LOCK"
+        flock -x 8
 
         cur="$(cat "$PALETTE_PENDING" 2>/dev/null || true)"
         [[ -n "$cur" ]] || exit 0
@@ -141,8 +153,11 @@ if (( ${#JOB_INPUT[@]} > 0 )) && command -v timeout >/dev/null 2>&1; then
     jobs_n=$(nproc 2>/dev/null || echo 2)
     (( jobs_n < 1 )) && jobs_n=1
     (( jobs_n > 8 )) && jobs_n=8
-    printf '%s\0' "${JOB_INPUT[@]}" | xargs -0 -r -n 2 -P "$jobs_n" \
-        bash -c 'make_thumb "$1" "$2"' _ >/dev/null 2>&1 &
+    (
+        exec 9>&-
+        printf '%s\0' "${JOB_INPUT[@]}" | xargs -0 -r -n 2 -P "$jobs_n" \
+            bash -c 'make_thumb "$1" "$2"' _
+    ) >/dev/null 2>&1 &
 fi
 
 # Fuzzel читает stdin потоково: окно открывается сразу, строки с готовыми
@@ -176,7 +191,7 @@ fi
 
 # Запуск демона awww, если не запущен (ждём готовности вместо фиксированного sleep)
 if ! pgrep -x "awww-daemon" > /dev/null; then
-    awww-daemon >/dev/null 2>&1 &
+    awww-daemon >/dev/null 2>&1 9>&- &
     for _ in {1..40}; do
         awww query >/dev/null 2>&1 && break
         sleep 0.05

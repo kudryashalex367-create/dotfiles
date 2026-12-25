@@ -41,6 +41,28 @@ _ytp_size_ok() {
     [[ "$1" =~ '^[0-9]+([.][0-9]+)?[KMGTPE]?i?B$' ]]
 }
 
+_ytp_remaining() {
+    local dl="$1" tot="$2"
+    _ytp_size_ok "$dl" && _ytp_size_ok "$tot" || return 0
+    awk -v dl="$dl" -v tot="$tot" 'BEGIN {
+        m[""]=1; m["K"]=1024; m["M"]=1048576; m["G"]=1073741824
+        m["T"]=1099511627776; m["P"]=1125899906842624
+        n=dl; sub(/[A-Za-z]+$/, "", n); u=dl; sub(/^[0-9.]+/, "", u); sub(/i?B$/, "", u)
+        d=n*m[u]
+        n=tot; sub(/[A-Za-z]+$/, "", n); u=tot; sub(/^[0-9.]+/, "", u); sub(/i?B$/, "", u)
+        t=n*m[u]
+        r=t-d; if (r<=0) exit
+        split("B KiB MiB GiB TiB PiB", names, " ")
+        u1=1; u2=1024; u3=1048576; u4=1073741824; u5=1099511627776; u6=1125899906842624
+        if (r>=u6) { printf "%.2f%s", r/u6, names[6] }
+        else if (r>=u5) { printf "%.2f%s", r/u5, names[5] }
+        else if (r>=u4) { printf "%.2f%s", r/u4, names[4] }
+        else if (r>=u3) { printf "%.2f%s", r/u3, names[3] }
+        else if (r>=u2) { printf "%.2f%s", r/u2, names[2] }
+        else { printf "%.0f%s", r, names[1] }
+    }'
+}
+
 _ytp_speed_ok() {
     [[ "$1" =~ '^[0-9]+([.][0-9]+)?[KMGTPE]?i?B/s$' ]] || return 1
     [[ "$1" =~ '^0+([.]0+)?[KMGTPE]?i?B/s$' ]] && return 1
@@ -93,6 +115,9 @@ _ytp_detail() {
     [[ -n "$_YTP_PCT" ]] && parts+=("$_YTP_PCT")
     if [[ -n "$_YTP_DL" && -n "$_YTP_TOTAL" ]]; then
         parts+=("$_YTP_DL/$_YTP_TOTAL")
+        local rem
+        rem=$(_ytp_remaining "$_YTP_DL" "$_YTP_TOTAL")
+        [[ -n "$rem" ]] && parts+=("осталось $rem")
     elif [[ -n "$_YTP_DL" ]]; then
         parts+=("$_YTP_DL")
     elif [[ -n "$_YTP_TOTAL" ]]; then
@@ -176,7 +201,7 @@ _ytp_error_line() {
 }
 
 _ytp_process_line() {
-    local line="$1" rest pct dl tot tote sp eta title m1 m2 path base stage u
+    local line="$1" rest pct dl tot tote sp eta title m1 m2 fpath base stage u
 
     if [[ "$line" == __YTP__$'\t'* ]]; then
         rest="${line#__YTP__}"
@@ -213,6 +238,7 @@ _ytp_process_line() {
     if [[ "$line" =~ '^\[download\][[:space:]]+Downloading item ([0-9]+) of ([0-9]+)' ]]; then
         m1="${match[1]}"; m2="${match[2]}"
         _YTP_POS="$m1/$m2"
+        _YTP_ITEM_SIGNALED=1
         _YTP_TITLE=""; _YTP_URL=""
         _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
         _YTP_STAGE="подготовка"
@@ -222,9 +248,9 @@ _ytp_process_line() {
     fi
 
     if [[ "$line" =~ '^\[download\][[:space:]]+Destination:[[:space:]]+(.+)$' ]]; then
-        path="${match[1]}"
-        path=$(_ytp_trim "$path")
-        base="${path:t}"
+        fpath="${match[1]}"
+        fpath=$(_ytp_trim "$fpath")
+        base="${fpath:t}"
         if [[ -z "$_YTP_BASE" && -z "$_YTP_TITLE" && -n "$base" ]]; then
             _YTP_TITLE="${base%.*}"
         fi
@@ -234,9 +260,9 @@ _ytp_process_line() {
     fi
 
     if [[ "$line" =~ '^\[download\][[:space:]]+(.+)[[:space:]]+has already been downloaded' ]]; then
-        path="${match[1]}"
-        path=$(_ytp_trim "$path")
-        base="${path:t}"
+        fpath="${match[1]}"
+        fpath=$(_ytp_trim "$fpath")
+        base="${fpath:t}"
         if [[ -z "$_YTP_BASE" && -z "$_YTP_TITLE" && -n "$base" ]]; then
             _YTP_TITLE="${base%.*}"
         fi
@@ -247,6 +273,14 @@ _ytp_process_line() {
     if [[ "$line" =~ '^\[[^]]+\][[:space:]]+Extracting URL:[[:space:]]+(.+)$' ]]; then
         u="${match[1]}"
         u=$(_ytp_trim "$u")
+        if (( _YTP_ITEM_SIGNALED )); then
+            _YTP_ITEM_SIGNALED=0
+        else
+            (( _YTP_OWN_IDX++ ))
+            if (( _YTP_OWN_TOTAL > 1 )); then
+                _YTP_POS="${_YTP_OWN_IDX}/${_YTP_OWN_TOTAL}"
+            fi
+        fi
         if [[ -n "$u" && "$u" != "$_YTP_URL" ]]; then
             if [[ -n "$_YTP_URL" || -n "$_YTP_TITLE" ]]; then
                 _YTP_TITLE=""
@@ -292,6 +326,9 @@ _ytp_filter() {
     _YTP_TITLE=""; _YTP_URL=""; _YTP_POS=""; _YTP_STAGE=""
     _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
     _YTP_DRAWN=0; _YTP_LAST_KEY=""
+    _YTP_OWN_IDX=0
+    _YTP_OWN_TOTAL="${_YTP_INPUT_TOTAL:-1}"
+    _YTP_ITEM_SIGNALED=0
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line//$'\r'/}"
         [[ -z "$line" ]] && continue
@@ -341,6 +378,7 @@ y() {
     fi
     local errfile="${TMPDIR:-/tmp}/yt-dlp-progress.$$.$RANDOM"
     : > "$errfile"
+    local _YTP_INPUT_TOTAL=$#
     _ytp_run "" "$errfile" yt-dlp \
         -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best" \
         --merge-output-format mp4 \
@@ -367,6 +405,7 @@ ya() {
     fi
     local errfile="${TMPDIR:-/tmp}/yt-dlp-progress.$$.$RANDOM"
     : > "$errfile"
+    local _YTP_INPUT_TOTAL=$#
     _ytp_run "" "$errfile" yt-dlp \
         -f 'ba[ext=opus]/ba[ext=m4a]/ba' \
         --sponsorblock-remove sponsor,selfpromo,interaction,intro,outro,music_offtopic \
@@ -407,16 +446,15 @@ nya() {
     for url in "$@"; do
         (( idx++ ))
         local label="Серия $current_ep ($idx/$total)"
+        local _YTP_INPUT_TOTAL=1
         _ytp_run "$label" "$errfile" yt-dlp -f "bv*+ba/best" \
           --merge-output-format mkv \
           --embed-subs --embed-thumbnail --embed-chapters --add-metadata \
           --sub-langs "all" \
-          --fragment-retries infinite --legacy-server-connect \
+          --fragment-retries infinite --concurrent-fragments 8 --legacy-server-connect \
           --ignore-errors \
           --newline \
           --progress-template "$_ytp_progress_template" \
-          --downloader aria2c \
-          --downloader-args "aria2c:--console-log-level=warn --summary-interval=0" \
           -P "$HOME/Videos/Anime" \
           -o "Серия_${current_ep}.%(ext)s" \
           "$url"

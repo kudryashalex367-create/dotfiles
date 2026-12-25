@@ -88,6 +88,7 @@ EOF
 
 log() {
     local line="$*" plain="$*"
+    if declare -F _ui_before_log >/dev/null 2>&1; then _ui_before_log; fi
     if [[ "$line" == *$'\033'* ]] && { [[ ! -t 1 ]] || [[ "$LOG_FILE" != /dev/null ]]; }; then
         plain="$(printf '%s' "$line" | sed $'s/\033\\[[0-9;]*[mK]//g')"
     fi
@@ -96,7 +97,13 @@ log() {
         printf '%s\n' "$plain" >> "$LOG_FILE" || true
     fi
 }
-info() { log "  ${C_GREY}${UI_INFO}${C_RESET} $*"; }
+info() {
+    if (( UI_LIVE_TTY && _UI_STEP_LIVE )) && [[ -n "${LOG_FILE:-}" && "$LOG_FILE" != "/dev/null" ]]; then
+        printf '  %s %s\n' "$UI_INFO" "$*" >> "$LOG_FILE" 2>/dev/null || true
+        return 0
+    fi
+    log "  ${C_GREY}${UI_INFO}${C_RESET} $*"
+}
 warn() { log "  ${C_YELLOW}${UI_WARN} Внимание${C_RESET} $*"; }
 err() { log "  ${C_RED}${UI_FAIL} Ошибка${C_RESET} $*" >&2; }
 die() {

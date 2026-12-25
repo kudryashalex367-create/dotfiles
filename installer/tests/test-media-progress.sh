@@ -91,6 +91,17 @@ case "${MOCK_MODE:-ok}" in
     printf '%s\n' '[download] Destination: /tmp/already.mp4'
     printf '%s\n' '[download] /tmp/already.mp4 has already been downloaded'
     ;;
+  multi)
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+          http://*|https://*)
+            printf '[youtube] Extracting URL: %s\n' "$arg"
+            printf '__YTP__\t 50.0%%\t 5.00MiB\t 10.00MiB\t N/A\t 1.00MiB/s\t 00:05\t Track %s\n' "${arg##*/}"
+            ;;
+        esac
+    done
+    ;;
 esac
 MOCK
 chmod +x "$WORK/bin/yt-dlp"
@@ -119,6 +130,7 @@ out="$(run_cmd ok 'y https://example/good')"
 check_contains "y title" "$out" "▶ My Track"
 check_contains "y pct" "$out" "12.3%"
 check_contains "y downloaded/total" "$out" "12.34MiB/123.45MiB"
+check_contains "y remaining" "$out" "осталось 111.11MiB"
 check_contains "y speed" "$out" "1.23MiB/s"
 check_contains "y eta" "$out" "ETA 01:23"
 check_contains "y merge status" "$out" "⚙ слияние · My Track"
@@ -162,6 +174,12 @@ check_contains "playlist final error header" "$out" "✖ Ошибки:"
 check_contains "playlist final error item" "$out" "https://example/bad"
 check_not_contains "playlist no success line" "$out" "✔ Готово"
 
+# ── 2b. несколько URL: счётчик видео 1/2 и 2/2 ──────────────────────────────
+out="$(run_cmd multi 'y https://example/one https://example/two')"
+check_contains "y multi first count" "$out" "[1/2] Track one"
+check_contains "y multi second count" "$out" "[2/2] Track two"
+check_contains "y multi remaining" "$out" "осталось 5.00MiB"
+
 # ── 3. ошибка без ERROR-строки: код возврата попадает в сводку ─────────────
 set +e
 out="$(run_cmd fail_silent 'y https://example/silent')"
@@ -175,6 +193,7 @@ check_contains "silent fail summary" "$out" "✖ Ошибки:"
 rm -f "$WORK/args.txt"
 out="$(run_cmd ok 'ya https://example/song')"
 check_contains "ya title" "$out" "▶ My Track"
+check_contains "ya remaining" "$out" "осталось 111.11MiB"
 check_contains "ya metadata" "$out" "⚙ метаданные · My Track"
 check_contains "ya done" "$out" "✔ Готово"
 args="$(cat "$WORK/args.txt")"
@@ -207,6 +226,7 @@ check_contains "nya first title" "$out" "Episode One"
 check_contains "nya second ep" "$out" "Серия 4 (2/3)"
 check_contains "nya third ep" "$out" "Серия 5 (3/3)"
 check_contains "nya third title" "$out" "Episode Two"
+check_contains "nya remaining" "$out" "осталось 6.00MiB"
 check_contains "nya continues after error" "$out" "Episode Two"
 check_contains "nya error summary" "$out" "✖ Ошибки:"
 check_contains "nya error episode" "$out" "Серия 4 (2/3)"
@@ -215,7 +235,8 @@ check_not_contains "nya no success line" "$out" "✔ Готово"
 check_contains "nya output numbering" "$(cat "$WORK/args.txt")" "Серия_3.%(ext)s"
 check_contains "nya output numbering 4" "$(cat "$WORK/args.txt")" "Серия_4.%(ext)s"
 check_contains "nya output numbering 5" "$(cat "$WORK/args.txt")" "Серия_5.%(ext)s"
-check_contains "nya aria2c" "$(cat "$WORK/args.txt")" "--downloader"
+check_not_contains "nya no external downloader" "$(cat "$WORK/args.txt")" "--downloader"
+check_contains "nya concurrent fragments" "$(cat "$WORK/args.txt")" "--concurrent-fragments"
 if [[ "$PLATFORM" == "termux" ]]; then
     check_contains "termux nya scan output" "$out" "==> Сканирование папки Anime..."
     check_contains "termux nya media scan" "$(cat "$WORK/scan.txt")" "-r /sdcard/Download/Anime"

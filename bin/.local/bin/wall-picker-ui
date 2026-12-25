@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 # GTK4-выбор обоев: крупные превью с плавным увеличением под курсором.
 # Печатает путь выбранного файла в stdout; пустой вывод — отмена.
+import fcntl
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 try:
     import gi
@@ -24,10 +28,32 @@ WALL_DIR = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HOME, "wallpapers"
 STATE_DIR = os.path.join(XDG_CACHE, "wall-colors")
 THUMB_DIR = os.path.join(STATE_DIR, "thumbs-hd")
 
+INSTANCE_LOCK = None
+
+
+def acquire_instance_lock():
+    global INSTANCE_LOCK
+    if os.environ.get("WALL_PICKER_LOCKED") == "1":
+        return True
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    path = os.path.join(runtime, "wall-picker.lock")
+    try:
+        fh = open(path, "w")
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return False
+    INSTANCE_LOCK = fh
+    return True
+
+
 THUMB_W = 384
 THUMB_H = 216
-CARD_W = 296
-CARD_H = 166
+CARD_W = 288
+CARD_H = 162
 COLUMNS = 4
 
 PALETTE_DEFAULTS = {
@@ -119,7 +145,7 @@ window {{
     background-color: {BG};
     border: 1px solid {BORDER};
     border-radius: 16px;
-    padding: 22px 24px 18px 24px;
+    padding: 22px 20px 18px 20px;
     font-family: "{font_family}";
     font-size: 11pt;
 }}
@@ -161,7 +187,7 @@ window {{
     transform: scale(1.065);
     border-color: {ACCENT};
     background-color: {CARD_HOVER};
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.38);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.34);
 }}
 .card.selected {{
     border-color: {ACCENT};
@@ -307,6 +333,8 @@ class Picker:
         self.result = None
         self.pending = {}
         self._poll_id = None
+        self._guard_proc = None
+        self._guard_stop = threading.Event()
 
         width, height = self._window_size()
         self.columns = COLUMNS if width >= 1220 else 3
@@ -365,9 +393,17 @@ class Picker:
             self.card_paths.append(path)
             self.flow.append(card)
 
+        grid_wrap = Gtk.Box()
+        grid_wrap.set_vexpand(True)
+        grid_wrap.set_margin_top(28)
+        grid_wrap.set_margin_bottom(28)
+        grid_wrap.set_margin_start(28)
+        grid_wrap.set_margin_end(28)
+        grid_wrap.append(self.flow)
+
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_child(self.flow)
+        scrolled.set_child(grid_wrap)
         scrolled.set_vexpand(True)
         scrolled.set_hexpand(True)
         panel.append(scrolled)
@@ -386,6 +422,7 @@ class Picker:
         key.connect("key-pressed", self._on_key)
         self.window.add_controller(key)
         self.window.connect("close-request", self._on_close)
+        self.window.connect("map", self._on_map)
 
         if items:
             self._select_index(0, scroll=False)
@@ -475,8 +512,9 @@ class Picker:
         return True
 
     def _on_hover_enter(self, _controller, _x, _y, card):
-        if card in self.cards:
-            self._select_index(self.cards.index(card), scroll=False)
+        visible = self._visible_cards()
+        if card in visible:
+            self._select_index(visible.index(card), scroll=False)
 
     def _on_click(self, _gesture, _n_press, _x, _y, path):
         self._choose(path)
@@ -505,21 +543,22 @@ class Picker:
 
     def _scroll_to(self, card):
         try:
-            ok, alloc = card.compute_bounds(self.flow)
-            if not ok:
-                return
             scrolled = self.flow.get_ancestor(Gtk.ScrolledWindow)
             if scrolled is None:
+                return
+            ok, alloc = card.compute_bounds(scrolled)
+            if not ok:
                 return
             vadj = scrolled.get_vadjustment()
             top = alloc.get_y()
             bottom = top + alloc.get_height()
             value = vadj.get_value()
             page = vadj.get_page_size()
-            if top < value:
-                vadj.set_value(top)
-            elif bottom > value + page:
-                vadj.set_value(bottom - page)
+            inset = 26
+            if top < inset:
+                vadj.set_value(value - (inset - top))
+            elif bottom > page - inset:
+                vadj.set_value(value + (bottom - (page - inset)))
         except Exception:
             pass
 
@@ -576,9 +615,105 @@ class Picker:
             return True
         return False
 
+    def _on_map(self, _window):
+        def start(attempt=0):
+            if self._guard_proc is not None:
+                return False
+            if self._start_anchor_guard() or attempt >= 20:
+                return False
+            GLib.timeout_add(100, lambda: start(attempt + 1))
+            return False
+        GLib.timeout_add(120, start)
+        return False
+
+    def _start_anchor_guard(self):
+        if not shutil.which("mmsg"):
+            return True
+        try:
+            res = subprocess.run(
+                ["mmsg", "get", "all-clients"],
+                capture_output=True, text=True, timeout=0.6,
+                stdin=subprocess.DEVNULL,
+            )
+            clients = json.loads(res.stdout or "{}").get("clients", [])
+        except Exception:
+            return False
+        me = None
+        for client in clients:
+            if client.get("pid") == os.getpid():
+                me = client
+                break
+        if me is None:
+            return False
+        cid = me.get("id")
+        if not isinstance(cid, int):
+            return False
+        anchor_x, anchor_y = me.get("x"), me.get("y")
+        if not isinstance(anchor_x, int) or not isinstance(anchor_y, int):
+            return False
+        self._guard_thread = threading.Thread(
+            target=self._anchor_guard_worker, args=(cid, anchor_x, anchor_y),
+            daemon=True,
+        )
+        self._guard_thread.start()
+        return True
+
+    def _anchor_guard_worker(self, cid, anchor_x, anchor_y):
+        try:
+            proc = subprocess.Popen(
+                ["mmsg", "watch", "client", str(cid)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, text=True,
+            )
+        except Exception:
+            return
+        self._guard_proc = proc
+        last_move = 0.0
+        try:
+            for line in proc.stdout:
+                if self._guard_stop.is_set():
+                    break
+                try:
+                    data = json.loads(line)
+                except Exception:
+                    continue
+                x, y = data.get("x"), data.get("y")
+                if x is None or y is None:
+                    continue
+                if x == anchor_x and y == anchor_y:
+                    continue
+                now = time.monotonic()
+                if now - last_move < 0.05:
+                    continue
+                last_move = now
+                try:
+                    subprocess.run(
+                        ["mmsg", "dispatch", f"movewin,{anchor_x},{anchor_y}",
+                         f"client,{cid}"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        stdin=subprocess.DEVNULL, timeout=0.4,
+                    )
+                except Exception:
+                    pass
+        finally:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def _stop_anchor_guard(self):
+        self._guard_stop.set()
+        if self._guard_proc is not None:
+            try:
+                self._guard_proc.terminate()
+            except Exception:
+                pass
+            self._guard_proc = None
+
     def _on_close(self, _window):
         if self.result is None:
             self.result = ""
+        self._stop_anchor_guard()
         self.loop.quit()
         return True
 
@@ -603,6 +738,8 @@ class Picker:
 
 
 def main():
+    if not acquire_instance_lock():
+        return 0
     items = list_wallpapers()
     if not items:
         return 0

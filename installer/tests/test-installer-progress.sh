@@ -105,6 +105,8 @@ NO_TUI=1
 LOG_FILE=/dev/null
 
 _ui_progress_reset pacman "Установка" 5
+_ui_progress_feed 'Total Download Size:   123.45 MiB'
+check_eq "pacman total size" "$_UI_P_TOTAL_SIZE" "123.45MiB"
 _ui_progress_feed 'Packages (5) a b c d e'
 check_eq "pacman total" "$_UI_P_TOTAL" "5"
 _ui_progress_feed '( 1/5) downloading a-1-1-x86_64'
@@ -116,6 +118,9 @@ _ui_progress_feed ' a-1-1-x86_64 25% 1.5MiB/s 00:10 [##--]'
 check_eq "pacman pct" "$_UI_P_PCT" "25%"
 check_eq "pacman speed" "$_UI_P_SPEED" "1.5MiB/s"
 check_eq "pacman eta" "$_UI_P_ETA" "00:10"
+check_eq "pacman pkg pct" "${_UI_P_PKG_PCT[a]:-}" "25%"
+check_eq "pacman pkg speed" "${_UI_P_PKG_SPEED[a]:-}" "1.5MiB/s"
+check_eq "pacman pkg eta" "${_UI_P_PKG_ETA[a]:-}" "00:10"
 detail="$(_ui_progress_detail)"
 check_contains "pacman detail stage" "$detail" "загрузка"
 check_contains "pacman detail done/total" "$detail" "3/5"
@@ -156,6 +161,20 @@ _ui_progress_feed 'Resolving deltas:  50% (5/10)'
 check_eq "git deltas phase" "$_UI_P_PHASE" "сборка"
 check_eq "git deltas pct" "$_UI_P_PCT" "50%"
 
+# ── многострочный статус TTY: перерисовка не теряет следующий блок ─────────
+UI_LIVE_TTY=1
+tty_block="$WORK/tty-block.err"
+_UI_STATUS_SHOWN=0
+_UI_STATUS_BLOCK=("первый блок")
+_ui_status_draw_block 2> "$tty_block"
+_UI_STATUS_BLOCK=("второй блок")
+_ui_status_draw_block 2>> "$tty_block"
+block_out="$(cat "$tty_block")"
+check_contains "tty block redraw second" "$block_out" "второй блок"
+check_eq "tty block shown count" "$_UI_STATUS_SHOWN" "1"
+_ui_status_clear 2>/dev/null
+UI_LIVE_TTY=0
+
 # ── потоковый вывод: лог + non-TTY ─────────────────────────────────────────
 raw="$WORK/raw.txt"
 log="$WORK/setup.log"
@@ -192,6 +211,7 @@ UI_LIVE_TTY=1
 ui_stream_run pacman "Установка" "$WORK/raw-tty.txt" 5 bash -c '
 printf "%s\n" ":: Synchronizing package databases..."
 printf "%s\n" "Packages (5) a b c d e"
+printf "%s\n" "Total Download Size:   123.45 MiB"
 printf "%s\n" "( 1/5) downloading a-1-1-x86_64"
 printf " a-1-1-x86_64 25%% 1.5MiB/s 00:10 [##--]\r"
 printf " b-2-1-x86_64 50%% 2.0MiB/s 00:05 [###-]\r"
@@ -201,6 +221,9 @@ tty_out="$(cat "$tty_err")"
 check_contains "tty uses carriage return" "$tty_out" $'\r'
 check_contains "tty clears line" "$tty_out" $'\033[K'
 check_contains "tty progress pct" "$tty_out" "25%"
+check_contains "tty package speed" "$tty_out" "1.5MiB/s"
+check_contains "tty package eta" "$tty_out" "осталось 00:10"
+check_contains "tty total size" "$tty_out" "всего скачать 123.45MiB"
 check_not_contains "tty no raw output" "$tty_out" "Synchronizing package databases"
 check_contains "tty raw still logged" "$(cat "$tty_log")" "Synchronizing package databases"
 UI_LIVE_TTY=0

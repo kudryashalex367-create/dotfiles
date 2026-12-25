@@ -200,11 +200,19 @@ _UI_P_ACTIVE=()
 _UI_P_PCT=""
 _UI_P_SPEED=""
 _UI_P_ETA=""
+_UI_P_TOTAL_SIZE=""
 _UI_P_LAST_EMIT_KEY=""
 _UI_P_APT_DONE=""
+declare -gA _UI_P_PKG_PCT=()
+declare -gA _UI_P_PKG_SPEED=()
+declare -gA _UI_P_PKG_ETA=()
 _UI_STREAM_FRAME=0
 _UI_STREAM_START=0
 _UI_STATUS_SHOWN=0
+_UI_STATUS_BLOCK=()
+_UI_STEP_LIVE=0
+_UI_STEP_TITLE=""
+_UI_STEP_NUM=""
 
 _ui_progress_reset() {
     _UI_P_ENGINE="${1:-generic}"
@@ -217,8 +225,20 @@ _ui_progress_reset() {
     _UI_P_PCT=""
     _UI_P_SPEED=""
     _UI_P_ETA=""
+    _UI_P_TOTAL_SIZE=""
     _UI_P_LAST_EMIT_KEY=""
     _UI_P_APT_DONE=""
+    _UI_P_PKG_PCT=()
+    _UI_P_PKG_SPEED=()
+    _UI_P_PKG_ETA=()
+}
+
+_ui_progress_pkg_update() {
+    local name="$1" pct="${2:-}" speed="${3:-}" eta="${4:-}"
+    [[ -n "$name" ]] || return 0
+    _UI_P_PKG_PCT["$name"]="$pct"
+    _UI_P_PKG_SPEED["$name"]="$speed"
+    _UI_P_PKG_ETA["$name"]="$eta"
 }
 
 _ui_progress_set_phase() {
@@ -229,6 +249,9 @@ _ui_progress_set_phase() {
     _UI_P_PCT=""
     _UI_P_SPEED=""
     _UI_P_ETA=""
+    _UI_P_PKG_PCT=()
+    _UI_P_PKG_SPEED=()
+    _UI_P_PKG_ETA=()
 }
 
 _ui_progress_active_add() {
@@ -253,6 +276,7 @@ _ui_progress_active_remove() {
         [[ "$x" == "$name" ]] || out+=("$x")
     done
     if ((${#out[@]})); then _UI_P_ACTIVE=("${out[@]}"); else _UI_P_ACTIVE=(); fi
+    unset "_UI_P_PKG_PCT[$name]" "_UI_P_PKG_SPEED[$name]" "_UI_P_PKG_ETA[$name]" 2>/dev/null || true
 }
 
 _ui_progress_pkg_name() {
@@ -322,6 +346,11 @@ _ui_progress_parse_metrics() {
 _ui_progress_feed_pacman() {
     local line="$1" title k n verb name rest pctnum first cand
 
+    if [[ "$line" =~ ^Total[[:space:]]+Download[[:space:]]+Size:[[:space:]]*([0-9.]+[[:space:]]*[KMGTPE]?i?B) ]]; then
+        _UI_P_TOTAL_SIZE="${BASH_REMATCH[1]//[[:space:]]/}"
+        return 0
+    fi
+
     if [[ "$line" =~ ^::[[:space:]]+([^:]+)\.\.\. ]]; then
         title="${BASH_REMATCH[1]}"
         case "$title" in
@@ -373,19 +402,22 @@ _ui_progress_feed_pacman() {
             pctnum="${BASH_REMATCH[1]}"
             _UI_P_PCT="${pctnum}%"
             first="${line#"${line%%[![:space:]]*}"}"; first="${first%%[[:space:]]*}"
+            _ui_progress_parse_metrics "$line"
             if [[ -n "$first" && "$first" != "["* && "$first" =~ ^[A-Za-z0-9@._+-]+$ ]]; then
                 cand="$(_ui_progress_pkg_name "$first")"
                 if [[ "$cand" != "::" && "$cand" != "total" && "$cand" != ":::" ]]; then
                     if [[ "$_UI_P_PHASE" == "загрузка" ]]; then
                         _ui_progress_active_add "$cand"
                     fi
+                    _ui_progress_pkg_update "$cand" "$_UI_P_PCT" "$_UI_P_SPEED" "$_UI_P_ETA"
                     if [[ "$pctnum" == "100" && "$_UI_P_PHASE" == "загрузка" ]]; then
                         _ui_progress_active_remove "$cand"
                         (( _UI_P_TOTAL > 0 && _UI_P_DONE < _UI_P_TOTAL )) && _UI_P_DONE=$((_UI_P_DONE + 1))
                     fi
+                elif ((${#_UI_P_ACTIVE[@]} == 1)); then
+                    _ui_progress_pkg_update "${_UI_P_ACTIVE[0]}" "$_UI_P_PCT" "$_UI_P_SPEED" "$_UI_P_ETA"
                 fi
             fi
-            _ui_progress_parse_metrics "$line"
         fi
         return 0
     fi
@@ -394,6 +426,9 @@ _ui_progress_feed_pacman() {
     if [[ "$line" =~ ([0-9]+)% ]]; then
         _ui_progress_parse_pct "${BASH_REMATCH[1]}%"
         _ui_progress_parse_metrics "$line"
+        if ((${#_UI_P_ACTIVE[@]} == 1)); then
+            _ui_progress_pkg_update "${_UI_P_ACTIVE[0]}" "$_UI_P_PCT" "$_UI_P_SPEED" "$_UI_P_ETA"
+        fi
     fi
 }
 
@@ -516,48 +551,120 @@ _ui_progress_feed() {
     esac
 }
 
+_ui_strip_ansi() {
+    local s="$1" pat=$'\033\[[0-9;]*[mK]'
+    while [[ "$s" =~ $pat ]]; do
+        s="${s/"${BASH_REMATCH[0]}"/}"
+    done
+    printf '%s' "$s"
+}
+
 _ui_fit_line() {
-    local text="$1" limit="${UI_COLS:-80}" ellipsis="…"
+    local text="$1" plain limit="${UI_COLS:-80}" ellipsis="…"
     (( UI_UTF8 )) || ellipsis="..."
     (( limit < 10 )) && limit=10
     limit=$((limit - 1))
-    if (( ${#text} > limit )); then
-        text="${text:0:limit - ${#ellipsis}}$ellipsis"
+    plain="$(_ui_strip_ansi "$text")"
+    if (( ${#plain} > limit )); then
+        text="${plain:0:limit - ${#ellipsis}}$ellipsis"
     fi
     printf '%s' "$text"
 }
 
-_ui_status_draw() {
-    local line="$1"
-    (( UI_LIVE_TTY )) || return 0
-    line="$(_ui_fit_line "$line")"
-    if (( _UI_STATUS_SHOWN )); then
-        printf '\r\033[K%s' "$line" >&2
-    else
-        printf '%s' "$line" >&2
-        _UI_STATUS_SHOWN=1
-    fi
-}
-
 _ui_status_clear() {
+    local i
     if (( _UI_STATUS_SHOWN )); then
         printf '\r\033[K' >&2
+        for ((i = 1; i < _UI_STATUS_SHOWN; i++)); do
+            printf '\033[1A\r\033[K' >&2
+        done
         _UI_STATUS_SHOWN=0
     fi
 }
 
-_ui_progress_render() {
-    local label="$1" elapsed="${2:-0}" detail frame line
-    (( UI_LIVE_TTY )) || return 0
-    detail="$(_ui_progress_detail)"
-    frame="${UI_FRAMES[_UI_STREAM_FRAME]}"
-    line="  ${C_VIOLET}${frame}${C_RESET} ${label}"
-    if [[ -n "$detail" ]]; then
-        line+=" ${C_DIM}${UI_SEP}${C_RESET} $detail"
-    else
-        line+=" ${C_DIM}${UI_SEP} ${elapsed}s${C_RESET}"
+_ui_before_log() {
+    if (( UI_LIVE_TTY )) && (( _UI_STATUS_SHOWN )); then
+        _ui_status_clear
     fi
-    _ui_status_draw "$line"
+}
+
+_ui_status_draw() {
+    _UI_STATUS_BLOCK=("$1")
+    _ui_status_draw_block
+}
+
+_ui_status_draw_block() {
+    local i line last
+    (( UI_LIVE_TTY )) || return 0
+    _ui_status_clear
+    last=$((${#_UI_STATUS_BLOCK[@]} - 1))
+    (( last < 0 )) && return 0
+    for i in "${!_UI_STATUS_BLOCK[@]}"; do
+        line="$(_ui_fit_line "${_UI_STATUS_BLOCK[$i]}")"
+        if (( i > 0 )); then printf '\n' >&2; fi
+        printf '%s' "$line" >&2
+    done
+    _UI_STATUS_SHOWN=${#_UI_STATUS_BLOCK[@]}
+}
+
+_ui_progress_count() {
+    if (( _UI_P_TOTAL > 0 )); then
+        printf '%s/%s' "$_UI_P_DONE" "$_UI_P_TOTAL"
+    elif (( _UI_P_DONE > 0 )); then
+        printf '%s' "$_UI_P_DONE"
+    fi
+}
+
+_ui_progress_render() {
+    local label="$1" elapsed="${2:-0}" detail frame phase count line active i shown=0 total_active=0
+    local -a parts=()
+    local out=""
+    (( UI_LIVE_TTY )) || return 0
+    _UI_STATUS_BLOCK=()
+    if (( _UI_STEP_LIVE )); then
+        _UI_STATUS_BLOCK+=("  ${C_BOLD}${UI_STEP} ${_UI_STEP_TITLE}${C_RESET}  ${C_GREY}${_UI_STEP_NUM}${C_RESET}")
+    fi
+
+    frame="${UI_FRAMES[_UI_STREAM_FRAME]}"
+    phase="$_UI_P_PHASE"
+    count="$(_ui_progress_count)"
+    line="  ${C_VIOLET}${frame}${C_RESET} ${label}"
+    [[ -n "$phase" ]] && line+=" ${C_DIM}${UI_SEP}${C_RESET} $phase"
+    [[ -n "$count" ]] && line+=" ${C_DIM}${UI_SEP}${C_RESET} $count"
+    if [[ -z "$phase" && -z "$count" ]]; then
+        detail="$(_ui_progress_detail)"
+        [[ -n "$detail" ]] && line+=" ${C_DIM}${UI_SEP}${C_RESET} $detail"
+    fi
+    _UI_STATUS_BLOCK+=("$line")
+
+    total_active=${#_UI_P_ACTIVE[@]}
+    if (( total_active > 0 )); then
+        for i in "${!_UI_P_ACTIVE[@]}"; do
+            (( shown >= 4 )) && break
+            active="${_UI_P_ACTIVE[$i]}"
+            line="      ${C_DIM}${UI_SEP}${C_RESET} ${C_BOLD}${active}${C_RESET}"
+            [[ -n "${_UI_P_PKG_PCT[$active]:-}" ]] && line+="  ${_UI_P_PKG_PCT[$active]}"
+            [[ -n "${_UI_P_PKG_SPEED[$active]:-}" ]] && line+="  ${_UI_P_PKG_SPEED[$active]}"
+            [[ -n "${_UI_P_PKG_ETA[$active]:-}" ]] && line+="  ${C_DIM}осталось ${_UI_P_PKG_ETA[$active]}${C_RESET}"
+            _UI_STATUS_BLOCK+=("$line")
+            (( shown++ ))
+        done
+        if (( total_active > shown )); then
+            _UI_STATUS_BLOCK+=("      ${C_DIM}${UI_SEP} ещё $((total_active - shown))${C_RESET}")
+        fi
+    fi
+
+    if [[ -n "$_UI_P_PCT" ]]; then parts+=("$_UI_P_PCT"); fi
+    if [[ -n "$_UI_P_SPEED" ]]; then parts+=("${C_DIM}скорость${C_RESET} $_UI_P_SPEED"); fi
+    if [[ -n "$_UI_P_ETA" ]]; then parts+=("${C_DIM}осталось${C_RESET} $_UI_P_ETA"); fi
+    if [[ -n "$_UI_P_TOTAL_SIZE" ]]; then parts+=("${C_DIM}всего скачать${C_RESET} $_UI_P_TOTAL_SIZE"); fi
+    if ((${#parts[@]} == 0)); then
+        parts+=("${C_DIM}прошло ${elapsed}s${C_RESET}")
+    fi
+    for line in "${parts[@]}"; do out+="${out:+ ${UI_SEP} }$line"; done
+    _UI_STATUS_BLOCK+=("    $out")
+
+    _ui_status_draw_block
 }
 
 _ui_progress_plain_emit() {
@@ -671,6 +778,14 @@ step() {
     STEP=$((STEP + 1))
     CURRENT_STEP="$*"
     STEP_START=$(_now)
+    if (( UI_LIVE_TTY && !DRY_RUN && !VERBOSE )); then
+        _UI_STEP_LIVE=1
+        _UI_STEP_TITLE="$*"
+        _UI_STEP_NUM="${STEP}/${TOTAL_STEPS}"
+        _UI_STATUS_BLOCK=("  ${C_BOLD}${UI_STEP} ${_UI_STEP_TITLE}${C_RESET}  ${C_GREY}${_UI_STEP_NUM}${C_RESET}")
+        _ui_status_draw_block
+        return 0
+    fi
     log ""
     log "  ${C_VIOLET}${UI_STEP} ${C_BOLD}$*${C_RESET}  ${C_GREY}${STEP}/${TOTAL_STEPS}${C_RESET}"
 }
@@ -694,6 +809,18 @@ _step_result() {
     el="$(_elapsed_since "$STEP_START")"
     STEP_RESULTS+=("$status|$name|$el")
     PROCESSED=$((PROCESSED + 1))
+    if (( UI_LIVE_TTY && !DRY_RUN && !VERBOSE )) && [[ "$status" != "fail" ]]; then
+        _ui_status_clear
+        _UI_STEP_LIVE=0
+        _UI_STEP_TITLE=""
+        _UI_STEP_NUM=""
+        STEP_START=0
+        return 0
+    fi
+    _ui_status_clear
+    _UI_STEP_LIVE=0
+    _UI_STEP_TITLE=""
+    _UI_STEP_NUM=""
     log "  ${color}${icon}${C_RESET} $text ${C_DIM}${UI_SEP} ${el}${C_RESET}"
     STEP_START=0
     _progress
