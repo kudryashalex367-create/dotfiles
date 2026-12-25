@@ -291,6 +291,7 @@ add_row() {
 
 build_main() {
     local clock
+    refresh_network_state
     clock="$(date '+%H:%M')  ·  $(date '+%a, %d %b')"
     PROMPT="󰒓  Центр управления ❯ "
 
@@ -432,7 +433,7 @@ build_view() {
 
 render_menu() {
     local select_index=-1 i pct icon
-    local -a args=(fuzzel -d --index --only-match -w 54 -l "${#LABELS[@]}" --prompt="$PROMPT" --mesg="$MESG" --mesg-mode=wrap --keyboard-focus="${HUB_KEYBOARD_FOCUS:-exclusive}")
+    local -a args=(fuzzel -d --index --only-match --namespace=hub -w 54 -l "${#LABELS[@]}" --prompt="$PROMPT" --mesg="$MESG" --mesg-mode=wrap --keyboard-focus="${HUB_KEYBOARD_FOCUS:-exclusive}")
     if [[ -n "${SELECTED_KEY:-}" ]]; then
         for i in "${!KEYS[@]}"; do
             if [[ "${KEYS[$i]}" == "$SELECTED_KEY" ]]; then select_index=$i; break; fi
@@ -453,9 +454,8 @@ render_menu() {
 
 # ── главный цикл ────────────────────────────────────────────────────────────
 main() {
-    local view="main" selected_idx key choice
+    local view="main" selected_idx key count
     while true; do
-        refresh_network_state
         build_view "$view"
         selected_idx="$(render_menu)"
         if [[ -z "$selected_idx" ]]; then
@@ -467,13 +467,15 @@ main() {
         SELECTED_KEY="$key"
 
         case "$key" in
-            hdr_*) ;;
             back) view="main"; SELECTED_KEY=""; continue ;;
             back_audio) view="audio"; SELECTED_KEY=""; continue ;;
-            player_card)
-                local count
+            hdr_player|player_card)
                 count=$(playerctl -l 2>/dev/null | grep -c . || true)
-                if (( count > 1 )); then view="players"; SELECTED_KEY=""; fi
+                if (( count > 1 )); then
+                    view="players"; SELECTED_KEY=""
+                else
+                    player_cmd play-pause; sleep 0.08
+                fi
                 ;;
             player:*) ACTIVE_PLAYER="${key#player:}"; view="main"; SELECTED_KEY="player_card" ;;
             player_prev) player_cmd previous; sleep 0.08 ;;
@@ -483,7 +485,7 @@ main() {
             vol_up) adjust_volume "5%+"; sleep 0.03 ;;
             vol_down) adjust_volume "5%-"; sleep 0.03 ;;
             vol_mute) toggle_sink_mute; sleep 0.03 ;;
-            audio_open) view="audio"; SELECTED_KEY="mic_toggle" ;;
+            hdr_audio|audio_open) view="audio"; SELECTED_KEY="mic_toggle" ;;
             mic_toggle) toggle_mic; sleep 0.03 ;;
             sink_open) SINK_NAMES=(); SINK_LABELS=(); view="sink"; SELECTED_KEY="" ;;
             source_open) SOURCE_NAMES=(); view="source"; SELECTED_KEY="" ;;
@@ -502,11 +504,13 @@ main() {
                 set_source "$name" "$name"
                 view="audio"; SELECTED_KEY="source_open"
                 ;;
-            wifi)
-                exec "$HOME/.local/bin/wifi-menu"
+            hdr_net|wifi)
+                "$HOME/.local/bin/wifi-menu" || true
+                view="main"; SELECTED_KEY="wifi"; continue
                 ;;
             bluetooth)
-                exec "$HOME/.local/bin/bluetooth-menu"
+                "$HOME/.local/bin/bluetooth-menu" || true
+                view="main"; SELECTED_KEY="bluetooth"; continue
                 ;;
             rec)
                 "$HOME/.local/bin/rec-toggle" || true
@@ -518,7 +522,7 @@ main() {
                 fi
                 exit 0
                 ;;
-            power)
+            hdr_system|power)
                 "$HOME/.local/bin/powermenu" || true
                 exit 0
                 ;;

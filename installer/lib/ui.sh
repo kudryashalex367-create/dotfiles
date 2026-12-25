@@ -436,17 +436,26 @@ _ui_progress_feed_pacman() {
 }
 
 _ui_progress_feed_apt() {
-    local line="$1" pkg
-    if [[ "$line" =~ ^Get: ]] || [[ "$line" =~ ^'(Hit|Ign):' ]]; then
+    local line="$1" pkg up newly removed
+    if [[ "$line" =~ ^Get: ]] || [[ "$line" =~ ^(Hit|Ign): ]]; then
         _ui_progress_set_phase "загрузка"
         return 0
     fi
-    if [[ "$line" =~ ^'(Reading package lists|Building dependency tree|Reading state information)' ]]; then
+    if [[ "$line" =~ ^(Reading\ package\ lists|Building\ dependency\ tree|Reading\ state\ information) ]]; then
         _ui_progress_set_phase "подготовка"
         return 0
     fi
     if [[ "$line" =~ ^\(Reading\ database ]]; then
         _ui_progress_set_phase "база"
+        return 0
+    fi
+    if [[ "$line" =~ ^([0-9]+)[[:space:]]+upgraded,[[:space:]]+([0-9]+)[[:space:]]+newly[[:space:]]+installed,[[:space:]]+([0-9]+)[[:space:]]+to[[:space:]]+remove ]]; then
+        up=$((10#${BASH_REMATCH[1]}))
+        newly=$((10#${BASH_REMATCH[2]}))
+        removed=$((10#${BASH_REMATCH[3]}))
+        _UI_P_TOTAL=$((up + newly + removed))
+        _UI_P_DONE=0
+        _UI_P_APT_DONE=""
         return 0
     fi
     if [[ "$line" =~ ^Unpacking[[:space:]]+([^[:space:]]+) ]]; then
@@ -462,6 +471,9 @@ _ui_progress_feed_apt() {
         if [[ " ${_UI_P_APT_DONE} " != *" $pkg "* ]]; then
             _UI_P_APT_DONE+=" $pkg"
             _UI_P_DONE=$((_UI_P_DONE + 1))
+            if (( _UI_P_TOTAL > 0 && _UI_P_DONE > _UI_P_TOTAL )); then
+                _UI_P_TOTAL=$_UI_P_DONE
+            fi
         fi
         return 0
     fi
