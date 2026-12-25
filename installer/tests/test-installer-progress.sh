@@ -228,6 +228,32 @@ check_not_contains "tty no raw output" "$tty_out" "Synchronizing package databas
 check_contains "tty raw still logged" "$(cat "$tty_log")" "Synchronizing package databases"
 UI_LIVE_TTY=0
 
+# ── компактный live-блок: одна-две строки, как в медиа-командах ─────────────
+UI_LIVE_TTY=1
+UI_TTY=1
+UI_UTF8=1
+UI_COLS=80
+_UI_STEP_LIVE=1
+_UI_STEP_TITLE="Тест"
+_UI_STEP_NUM="1/1"
+_ui_progress_reset pacman "Установка" 5
+_ui_progress_feed 'Total Download Size:   123.45 MiB'
+_ui_progress_feed 'Packages (5) a b c d e'
+_ui_progress_feed '( 1/5) downloading a-1-1-x86_64'
+_ui_progress_feed ' b-2-1-x86_64 50% 2.0MiB/s 00:05 [###-]'
+_ui_progress_feed ' a-1-1-x86_64 25% 1.5MiB/s 00:10 [##--]'
+_ui_progress_render "Установка пакетов" 0 2>/dev/null
+check_eq "tty compact block max 2 lines" "${#_UI_STATUS_BLOCK[@]}" "2"
+compact_out="$(printf '%s\n' "${_UI_STATUS_BLOCK[@]}" | sed $'s/\033\\[[0-9;]*[mK]//g')"
+check_contains "tty compact block label" "$compact_out" "Установка пакетов"
+check_contains "tty compact block active pct" "$compact_out" "a 25%, b 50%"
+check_contains "tty compact block speed" "$compact_out" "1.5MiB/s"
+check_contains "tty compact block eta" "$compact_out" "осталось 00:10"
+check_contains "tty compact block total" "$compact_out" "всего скачать 123.45MiB"
+_UI_STEP_LIVE=0
+UI_LIVE_TTY=0
+UI_TTY=0
+
 # ── ошибка run_quiet: код, хвост вывода, путь к логу ────────────────────────
 fail_log="$WORK/fail.log"
 : > "$fail_log"

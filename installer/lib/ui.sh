@@ -616,53 +616,68 @@ _ui_progress_count() {
     fi
 }
 
+_ui_progress_active_live() {
+    local active pct joined="" extra=0 shown=0
+    for active in "${_UI_P_ACTIVE[@]}"; do
+        if (( shown >= 3 )); then
+            extra=$((extra + 1))
+            continue
+        fi
+        pct="${_UI_P_PKG_PCT[$active]:-}"
+        if [[ -n "$pct" ]]; then active+=" $pct"; fi
+        joined+="${joined:+, }$active"
+        shown=$((shown + 1))
+    done
+    (( extra > 0 )) && joined+=" +$extra"
+    printf '%s' "$joined"
+}
+
 _ui_progress_render() {
-    local label="$1" elapsed="${2:-0}" detail frame phase count line active i shown=0 total_active=0
+    local label="$1" elapsed="${2:-0}" frame phase count line out="" active_live="" have_pkg_pct=0 active
     local -a parts=()
-    local out=""
     (( UI_LIVE_TTY )) || return 0
     _UI_STATUS_BLOCK=()
-    if (( _UI_STEP_LIVE )); then
-        _UI_STATUS_BLOCK+=("  ${C_BOLD}${UI_STEP} ${_UI_STEP_TITLE}${C_RESET}  ${C_GREY}${_UI_STEP_NUM}${C_RESET}")
-    fi
 
     frame="${UI_FRAMES[_UI_STREAM_FRAME]}"
     phase="$_UI_P_PHASE"
     count="$(_ui_progress_count)"
     line="  ${C_VIOLET}${frame}${C_RESET} ${label}"
-    [[ -n "$phase" ]] && line+=" ${C_DIM}${UI_SEP}${C_RESET} $phase"
-    [[ -n "$count" ]] && line+=" ${C_DIM}${UI_SEP}${C_RESET} $count"
-    if [[ -z "$phase" && -z "$count" ]]; then
-        detail="$(_ui_progress_detail)"
-        [[ -n "$detail" ]] && line+=" ${C_DIM}${UI_SEP}${C_RESET} $detail"
+    if [[ -n "$phase" ]]; then
+        line+=" ${C_DIM}—${C_RESET} $phase"
     fi
+    [[ -n "$count" ]] && line+=" ${C_DIM}${UI_SEP}${C_RESET} $count"
     _UI_STATUS_BLOCK+=("$line")
 
-    total_active=${#_UI_P_ACTIVE[@]}
-    if (( total_active > 0 )); then
-        for i in "${!_UI_P_ACTIVE[@]}"; do
-            (( shown >= 4 )) && break
-            active="${_UI_P_ACTIVE[$i]}"
-            line="      ${C_DIM}${UI_SEP}${C_RESET} ${C_BOLD}${active}${C_RESET}"
-            [[ -n "${_UI_P_PKG_PCT[$active]:-}" ]] && line+="  ${_UI_P_PKG_PCT[$active]}"
-            [[ -n "${_UI_P_PKG_SPEED[$active]:-}" ]] && line+="  ${_UI_P_PKG_SPEED[$active]}"
-            [[ -n "${_UI_P_PKG_ETA[$active]:-}" ]] && line+="  ${C_DIM}осталось ${_UI_P_PKG_ETA[$active]}${C_RESET}"
-            _UI_STATUS_BLOCK+=("$line")
-            (( shown++ ))
-        done
-        if (( total_active > shown )); then
-            _UI_STATUS_BLOCK+=("      ${C_DIM}${UI_SEP} ещё $((total_active - shown))${C_RESET}")
-        fi
-    fi
-
-    if [[ -n "$_UI_P_PCT" ]]; then parts+=("$_UI_P_PCT"); fi
-    if [[ -n "$_UI_P_SPEED" ]]; then parts+=("${C_DIM}скорость${C_RESET} $_UI_P_SPEED"); fi
+    for active in "${_UI_P_ACTIVE[@]}"; do
+        [[ -n "${_UI_P_PKG_PCT[$active]:-}" ]] && have_pkg_pct=1
+    done
+    if [[ -n "$_UI_P_PCT" ]] && (( ! have_pkg_pct )); then parts+=("$_UI_P_PCT"); fi
+    if [[ -n "$_UI_P_SPEED" ]]; then parts+=("$_UI_P_SPEED"); fi
     if [[ -n "$_UI_P_ETA" ]]; then parts+=("${C_DIM}осталось${C_RESET} $_UI_P_ETA"); fi
     if [[ -n "$_UI_P_TOTAL_SIZE" ]]; then parts+=("${C_DIM}всего скачать${C_RESET} $_UI_P_TOTAL_SIZE"); fi
     if ((${#parts[@]} == 0)); then
         parts+=("${C_DIM}прошло ${elapsed}s${C_RESET}")
     fi
     for line in "${parts[@]}"; do out+="${out:+ ${UI_SEP} }$line"; done
+
+    active_live="$(_ui_progress_active_live)"
+    if [[ -n "$active_live" ]]; then
+        local plain avail maxw=$((UI_COLS - 5))
+        plain="$(_ui_strip_ansi "$out")"
+        avail=$((maxw - ${#plain} - 3))
+        if (( avail < 6 )); then
+            active_live=""
+        elif (( ${#active_live} > avail )); then
+            if (( UI_UTF8 )); then
+                active_live="${active_live:0:avail - 1}…"
+            else
+                active_live="${active_live:0:avail - 3}..."
+            fi
+        fi
+        if [[ -n "$active_live" ]]; then
+            out="${C_BOLD}${active_live}${C_RESET}${out:+ ${UI_SEP} }$out"
+        fi
+    fi
     _UI_STATUS_BLOCK+=("    $out")
 
     _ui_status_draw_block
