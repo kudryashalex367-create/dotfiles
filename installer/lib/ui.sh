@@ -25,11 +25,16 @@ STEP_RESULTS=()
 
 # ── определение терминала и глифов ─────────────────────────────────────────
 UI_TTY=0
-UI_COLS="${COLUMNS:-}"
+UI_COLS=""
 UI_UTF8=0
 if [[ -t 1 && "${TERM:-dumb}" != "dumb" ]]; then
     UI_TTY=1
-    [[ -n "$UI_COLS" ]] || UI_COLS="$(tput cols 2>/dev/null || true)"
+    # Размер запрашиваем у терминала: унаследованный COLUMNS бывает устаревшим
+    # и тогда строки переносятся, ломая перерисовку статуса.
+    UI_COLS="$(unset COLUMNS; tput cols 2>/dev/null || true)"
+    if [[ ! "$UI_COLS" =~ ^[1-9][0-9]{0,3}$ ]]; then
+        UI_COLS="${COLUMNS:-}"
+    fi
 fi
 if [[ "$UI_COLS" =~ ^[1-9][0-9]{0,3}$ ]]; then :; else UI_COLS=80; fi
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
@@ -209,6 +214,7 @@ declare -gA _UI_P_PKG_SPEED=()
 declare -gA _UI_P_PKG_ETA=()
 _UI_STREAM_FRAME=0
 _UI_STREAM_START=0
+_UI_LAST_RENDER_SIG=""
 _UI_STATUS_SHOWN=0
 _UI_STATUS_BLOCK=()
 _UI_STEP_LIVE=0
@@ -234,6 +240,7 @@ _ui_progress_reset() {
     _UI_P_PKG_PCT=()
     _UI_P_PKG_SPEED=()
     _UI_P_PKG_ETA=()
+    _UI_LAST_RENDER_SIG=""
 }
 
 _ui_progress_pkg_update() {
@@ -694,6 +701,11 @@ _ui_progress_render() {
     fi
     _UI_STATUS_BLOCK+=("    ${C_DIM}$(_ui_strip_ansi "$out")${C_RESET}")
 
+    local sig="${_UI_STATUS_BLOCK[*]}"
+    if (( _UI_STATUS_SHOWN )) && [[ "$sig" == "$_UI_LAST_RENDER_SIG" ]]; then
+        return 0
+    fi
+    _UI_LAST_RENDER_SIG="$sig"
     _ui_status_draw_block
 }
 
@@ -733,7 +745,7 @@ _ui_stream_process_line() {
 
 ui__stream_filter() {
     local engine="${1:-generic}" label="${2:-}" tmp="${3:-}" hint="${4:-0}"
-    local line="" rc=0
+    local line="" rc=0 idle_tick=0
     _ui_progress_reset "$engine" "$label" "$hint"
     _UI_STREAM_FRAME=0
     _UI_STREAM_START=$SECONDS
@@ -741,11 +753,15 @@ ui__stream_filter() {
     while :; do
         line=""
         if IFS= read -r -t 0.2 line; then
+            idle_tick=0
             _ui_stream_process_line "$label" "$tmp" "$line"
         else
             rc=$?
             if (( rc > 128 )); then
-                if (( UI_LIVE_TTY )); then
+                idle_tick=$((idle_tick + 1))
+                # Спиннер и «прошло» обновляем раз в секунду, а не 5 раз в секунду:
+                # иначе при длинной установке терминал засыпает перерисовками.
+                if (( UI_LIVE_TTY && idle_tick % 5 == 0 )); then
                     _UI_STREAM_FRAME=$(( (_UI_STREAM_FRAME + 1) % ${#UI_FRAMES[@]} ))
                     _ui_progress_render "$label" "$((SECONDS - _UI_STREAM_START))"
                 fi
