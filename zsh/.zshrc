@@ -40,6 +40,33 @@ _ytp_fit() {
     print -rn -- "$text"
 }
 
+_ytp_fit_w() {
+    local text="$1" w="${2:-80}"
+    (( w < 2 )) && w=2
+    (( ${#text} > w )) && text="${text:0:$((w - 1))}…"
+    print -rn -- "$text"
+}
+
+_ytp_tui_init() {
+    [[ -n "${_YTP_TUI_READY:-}" ]] && return 0
+    _YTP_TUI_READY=1
+    _YTP_C_RESET=""; _YTP_C_BOLD=""; _YTP_C_DIM=""; _YTP_C_VIOLET=""
+    if [[ -z "${NO_COLOR:-}" ]]; then
+        _YTP_C_RESET=$'\033[0m'; _YTP_C_BOLD=$'\033[1m'; _YTP_C_DIM=$'\033[2m'
+        if [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* ]]; then
+            _YTP_C_VIOLET=$'\033[38;2;149;127;184m'
+        elif [[ "${TERM:-}" == *256color* ]]; then
+            _YTP_C_VIOLET=$'\033[38;5;140m'
+        else
+            _YTP_C_VIOLET=$'\033[35m'
+        fi
+    fi
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+        *UTF-8*|*utf8*|*UTF8*) _YTP_FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏) ;;
+        *) _YTP_FRAMES=('|' '/' '-' '\\') ;;
+    esac
+}
+
 _ytp_size_ok() {
     [[ "$1" =~ '^[0-9]+([.][0-9]+)?[KMGTPE]?i?B$' ]]
 }
@@ -146,34 +173,39 @@ _ytp_clear_live() {
 }
 
 _ytp_draw_live() {
-    local item detail l1 l2 key bucket pint
+    local item detail l1 l2 key bucket pint frame item_w w
     item=$(_ytp_item)
     detail=$(_ytp_detail)
-    l1="▶ $item"
-    l2="  $detail"
     if _ytp_is_tty; then
-        l1=$(_ytp_fit "$l1")
-        l2=$(_ytp_fit "$l2")
-        if (( _YTP_DRAWN )); then
-            printf '\r\033[2K\033[1A\r\033[2K' >&1
-        fi
+        _ytp_tui_init
+        w=$(_ytp_width)
+        item_w=$(( w - 5 ))
+        (( item_w < 8 )) && item_w=8
+        frame="${_YTP_FRAMES[$(( (_YTP_FRAME_IDX % ${#_YTP_FRAMES[@]}) + 1 ))]}"
+        _YTP_FRAME_IDX=$(( _YTP_FRAME_IDX + 1 ))
+        item=$(_ytp_fit_w "$item" "$item_w")
+        l1="  ${_YTP_C_VIOLET}${frame}${_YTP_C_RESET} ${_YTP_C_BOLD}${item}${_YTP_C_RESET}"
+        l2="${_YTP_C_DIM}$(_ytp_fit "  $detail")${_YTP_C_RESET}"
+        _ytp_clear_live
         printf '%s\n%s' "$l1" "$l2" >&1
         _YTP_DRAWN=1
+        return 0
+    fi
+    l1="▶ $item"
+    l2="  $detail"
+    bucket="-"
+    if [[ -n "$_YTP_PCT" ]]; then
+        pint="${_YTP_PCT%%%*}"
+        pint="${pint%%.*}"
+        [[ "$pint" =~ '^[0-9]+$' ]] && bucket=$((pint / 10))
+    fi
+    key="$_YTP_STAGE|$_YTP_POS|$_YTP_BASE|$_YTP_TITLE|$_YTP_URL|$bucket"
+    [[ "$key" == "$_YTP_LAST_KEY" ]] && return 0
+    _YTP_LAST_KEY="$key"
+    if [[ -n "$detail" ]]; then
+        print -r -- "$l1 — $detail"
     else
-        bucket="-"
-        if [[ -n "$_YTP_PCT" ]]; then
-            pint="${_YTP_PCT%%%*}"
-            pint="${pint%%.*}"
-            [[ "$pint" =~ '^[0-9]+$' ]] && bucket=$((pint / 10))
-        fi
-        key="$_YTP_STAGE|$_YTP_POS|$_YTP_BASE|$_YTP_TITLE|$_YTP_URL|$bucket"
-        [[ "$key" == "$_YTP_LAST_KEY" ]] && return 0
-        _YTP_LAST_KEY="$key"
-        if [[ -n "$detail" ]]; then
-            print -r -- "$l1 — $detail"
-        else
-            print -r -- "$l1"
-        fi
+        print -r -- "$l1"
     fi
 }
 
@@ -181,14 +213,13 @@ _ytp_stage_line() {
     local stage="$1" item
     _YTP_STAGE="$stage"
     _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
-    item=$(_ytp_item)
     if _ytp_is_tty; then
-        _ytp_clear_live
-        print -r -- "  ⚙ $stage${item:+ · $item}"
-    else
-        print -r -- "⚙ $stage${item:+ · $item}"
-        _YTP_LAST_KEY="stage|$stage|$item"
+        _ytp_draw_live
+        return 0
     fi
+    item=$(_ytp_item)
+    print -r -- "⚙ $stage${item:+ · $item}"
+    _YTP_LAST_KEY="stage|$stage|$item"
 }
 
 _ytp_error_line() {
@@ -335,6 +366,7 @@ _ytp_filter() {
     _YTP_TITLE=""; _YTP_URL=""; _YTP_POS=""; _YTP_STAGE=""
     _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
     _YTP_DRAWN=0; _YTP_LAST_KEY=""
+    _YTP_FRAME_IDX=0
     _YTP_OWN_IDX=0
     _YTP_OWN_TOTAL="${_YTP_INPUT_TOTAL:-1}"
     _YTP_ITEM_SIGNALED=0

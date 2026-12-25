@@ -260,13 +260,21 @@ HOME="$WORK/home" \
 TMPDIR="$WORK/tmp" \
 YTP_FORCE_TTY=1 \
 TERM=xterm-256color \
+COLORTERM= \
 COLUMNS=80 \
 NO_TUI= \
+NO_COLOR= \
 zsh -f -c "source '$WORK/media.zsh'; y https://example/good" > "$WORK/tty.out"
 tty_out="$(cat "$WORK/tty.out")"
-check_contains "tty progress line" "$tty_out" "▶ My Track"
+check_contains "tty progress line" "$tty_out" "My Track"
+check_contains "tty title bold" "$tty_out" $'\033[1mMy Track\033[0m'
+check_contains "tty spinner violet" "$tty_out" $'\033[38;5;140m'
+check_contains "tty detail dim" "$tty_out" $'\033[2m  загрузка'
 check_contains "tty clear/redraw" "$tty_out" $'\r\033[2K'
 check_contains "tty cursor up" "$tty_out" $'\033[1A'
+check_not_contains "tty no old marker" "$tty_out" "▶ My Track"
+check_not_contains "tty no stale merge line" "$tty_out" "⚙ слияние"
+check_not_contains "tty no stale metadata line" "$tty_out" "⚙ метаданные"
 check_not_contains "tty no raw template" "$tty_out" "__YTP__"
 
 # ── 8. уже скачанное: короткий статус без сети ─────────────────────────────
