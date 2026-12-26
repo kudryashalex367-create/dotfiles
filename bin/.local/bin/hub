@@ -220,6 +220,15 @@ player_can_control() {
     [[ -n "$P_STATUS" ]]
 }
 
+wait_track_change() {
+    local prev="$1" i cur
+    for (( i = 0; i < 16; i++ )); do
+        sleep 0.05
+        cur=$(player_cmd metadata --format '{{artist}}|{{title}}')
+        [[ -n "$cur" && "$cur" != "$prev" ]] && return 0
+    done
+}
+
 # ── аудиоустройства (для подпунктов) ────────────────────────────────────────
 list_sinks() {
     local def
@@ -308,8 +317,6 @@ build_main() {
         MESG="󰥔  $clock"
     fi
 
-    add_row "hdr_player" "󰎆  Плеер"
-
     local card label play_label
     if [[ -n "$P_TITLE" ]]; then
         label="${P_ARTIST:+$P_ARTIST — }$P_TITLE"
@@ -337,16 +344,13 @@ build_main() {
     (( VOL_MUTED )) && vmute="  ·  выкл"
     add_row "volume_open" "$vicon  Громкость  ${VOL_PCT}%${vmute}    $(bar "$VOL_PCT" 10)"
 
-    add_row "hdr_net" "󰖩  Сеть"
     add_row "wifi" "$(wifi_icon)  Wi-Fi  ·  $WIFI_STATE"
     add_row "bluetooth" "$(bluetooth_icon)  Bluetooth  ·  $BT_STATE"
 
-    add_row "hdr_audio" "󰕾  Аудио"
     local mic_state="вкл"
     is_mic_muted && mic_state="выкл"
     add_row "audio_open" "󰓃  Звук и микрофоны  ·  микрофон $mic_state"
 
-    add_row "hdr_system" "󰒓  Система"
     add_row "rec" "󰕧  Запись экрана"
     add_row "telegram_theme" "󰏘  Тема Telegram"
     add_row "power" "󰐥  Питание и сессия"
@@ -432,8 +436,9 @@ build_view() {
 }
 
 render_menu() {
-    local select_index=-1 i pct icon
-    local -a args=(fuzzel -d --index --only-match --namespace=hub -w 54 -l "${#LABELS[@]}" --prompt="$PROMPT" --mesg="$MESG" --mesg-mode=wrap --keyboard-focus="${HUB_KEYBOARD_FOCUS:-exclusive}")
+    local select_index=-1 i pct icon ns="hub"
+    (( ${HUB_NO_ANIM:-0} )) && ns="hub-static"
+    local -a args=(fuzzel -d --index --only-match --namespace="$ns" -w 54 -l "${#LABELS[@]}" --prompt="$PROMPT" --mesg="$MESG" --mesg-mode=wrap --keyboard-focus="${HUB_KEYBOARD_FOCUS:-exclusive}")
     if [[ -n "${SELECTED_KEY:-}" ]]; then
         for i in "${!KEYS[@]}"; do
             if [[ "${KEYS[$i]}" == "$SELECTED_KEY" ]]; then select_index=$i; break; fi
@@ -454,10 +459,11 @@ render_menu() {
 
 # ── главный цикл ────────────────────────────────────────────────────────────
 main() {
-    local view="main" selected_idx key count
+    local view="main" selected_idx key count no_anim=0
     while true; do
         build_view "$view"
-        selected_idx="$(render_menu)"
+        selected_idx="$(HUB_NO_ANIM="$no_anim" render_menu)"
+        no_anim=0
         if [[ -z "$selected_idx" ]]; then
             if [[ "$view" == "main" ]]; then exit 0; fi
             view="main"; SELECTED_KEY=""; continue
@@ -469,7 +475,7 @@ main() {
         case "$key" in
             back) view="main"; SELECTED_KEY=""; continue ;;
             back_audio) view="audio"; SELECTED_KEY=""; continue ;;
-            hdr_player|player_card)
+            player_card)
                 count=$(playerctl -l 2>/dev/null | grep -c . || true)
                 if (( count > 1 )); then
                     view="players"; SELECTED_KEY=""
@@ -478,14 +484,14 @@ main() {
                 fi
                 ;;
             player:*) ACTIVE_PLAYER="${key#player:}"; view="main"; SELECTED_KEY="player_card" ;;
-            player_prev) player_cmd previous; sleep 0.08 ;;
-            player_toggle) player_cmd play-pause; sleep 0.08 ;;
-            player_next) player_cmd next; sleep 0.08 ;;
+            player_prev) player_cmd previous; wait_track_change "${P_ARTIST}|${P_TITLE}" ;;
+            player_toggle) player_cmd play-pause; sleep 0.12 ;;
+            player_next) player_cmd next; wait_track_change "${P_ARTIST}|${P_TITLE}" ;;
             volume_open) view="volume"; SELECTED_KEY="vol_up" ;;
-            vol_up) adjust_volume "5%+"; sleep 0.03 ;;
-            vol_down) adjust_volume "5%-"; sleep 0.03 ;;
-            vol_mute) toggle_sink_mute; sleep 0.03 ;;
-            hdr_audio|audio_open) view="audio"; SELECTED_KEY="mic_toggle" ;;
+            vol_up) adjust_volume "5%+"; sleep 0.03; no_anim=1 ;;
+            vol_down) adjust_volume "5%-"; sleep 0.03; no_anim=1 ;;
+            vol_mute) toggle_sink_mute; sleep 0.03; no_anim=1 ;;
+            audio_open) view="audio"; SELECTED_KEY="mic_toggle" ;;
             mic_toggle) toggle_mic; sleep 0.03 ;;
             sink_open) SINK_NAMES=(); SINK_LABELS=(); view="sink"; SELECTED_KEY="" ;;
             source_open) SOURCE_NAMES=(); view="source"; SELECTED_KEY="" ;;
@@ -504,7 +510,7 @@ main() {
                 set_source "$name" "$name"
                 view="audio"; SELECTED_KEY="source_open"
                 ;;
-            hdr_net|wifi)
+            wifi)
                 "$HOME/.local/bin/wifi-menu" || true
                 view="main"; SELECTED_KEY="wifi"; continue
                 ;;
@@ -522,7 +528,7 @@ main() {
                 fi
                 exit 0
                 ;;
-            hdr_system|power)
+            power)
                 "$HOME/.local/bin/powermenu" || true
                 exit 0
                 ;;
