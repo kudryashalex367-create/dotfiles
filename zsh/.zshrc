@@ -469,10 +469,14 @@ y() {
     fi
     local errfile="${TMPDIR:-/tmp}/yt-dlp-progress.$$.$RANDOM"
     : > "$errfile"
+    local archive="${XDG_STATE_HOME:-$HOME/.local/state}/yt-dlp/archive-video.txt"
+    mkdir -p "${archive:h}" 2>/dev/null || true
     local _YTP_INPUT_TOTAL=$#
     _ytp_run "" "$errfile" yt-dlp \
         -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best" \
+        --extractor-args 'youtube:player_client=tv_samsung' \
         --merge-output-format mp4 \
+        --download-archive "$archive" \
         --ignore-errors \
         --newline \
         --progress-template "$_ytp_progress_template" \
@@ -539,11 +543,15 @@ nya() {
     local total=$# idx=0 url rc=0 failed=0
     local errfile="${TMPDIR:-/tmp}/yt-dlp-progress.$$.$RANDOM"
     : > "$errfile"
+    local archive="${XDG_STATE_HOME:-$HOME/.local/state}/yt-dlp/archive-anime.txt"
+    mkdir -p "${archive:h}" 2>/dev/null || true
     for url in "$@"; do
         (( idx++ ))
         local label="Серия $current_ep ($idx/$total)"
         local _YTP_INPUT_TOTAL=1
         _ytp_run "$label" "$errfile" yt-dlp -f "bv*+ba/best" \
+          --extractor-args 'youtube:player_client=tv_samsung' \
+          --download-archive "$archive" \
           --merge-output-format mkv \
           --embed-subs --embed-thumbnail --embed-chapters --add-metadata \
           --sub-langs "all" \
