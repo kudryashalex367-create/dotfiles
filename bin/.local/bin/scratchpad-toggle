@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scratchpad-toggle — открывает scratchpad только если на special-теге (tag 0) есть окна.
+# Закрывает всегда, если special-тег сейчас активен.
+
+set -uo pipefail
+
+if mmsg get all-monitors 2>/dev/null | jq -e 'any(.monitors[]; .active == true and (.active_tags | index(0) != null))' >/dev/null 2>&1; then
+    mmsg dispatch toggle_special_tag
+elif mmsg get all-clients 2>/dev/null | jq -e 'any(.clients[]; .tags | index(0) != null)' >/dev/null 2>&1; then
+    mmsg dispatch toggle_special_tag
+fi
