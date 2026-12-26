@@ -15,6 +15,7 @@ setopt no_nomatch
 
 # ── Useful Aliases ───────────────────────────────────────────────
 # ── yt-dlp: прогресс и итоги ошибок ─────────────────────────────
+zmodload zsh/datetime 2>/dev/null || true
 _ytp_progress_template=$'download:__YTP__\t%(progress._percent_str)s\t%(progress._downloaded_bytes_str)s\t%(progress._total_bytes_str)s\t%(progress._total_bytes_estimate_str)s\t%(progress._speed_str)s\t%(progress._eta_str)s\t%(info.title)s'
 
 _ytp_is_tty() {
@@ -173,7 +174,7 @@ _ytp_clear_live() {
 }
 
 _ytp_draw_live() {
-    local item detail l1 l2 key bucket pint frame item_w w
+    local item detail l1 l2 key bucket pint frame item_w w secs
     item=$(_ytp_item)
     detail=$(_ytp_detail)
     if _ytp_is_tty; then
@@ -181,8 +182,9 @@ _ytp_draw_live() {
         w=$(_ytp_width)
         item_w=$(( w - 5 ))
         (( item_w < 8 )) && item_w=8
-        frame="${_YTP_FRAMES[$(( (_YTP_FRAME_IDX % ${#_YTP_FRAMES[@]}) + 1 ))]}"
-        _YTP_FRAME_IDX=$(( _YTP_FRAME_IDX + 1 ))
+        secs=$(( ${EPOCHSECONDS:-0} - ${_YTP_START_SEC:-${EPOCHSECONDS:-0}} ))
+        (( secs < 0 )) && secs=0
+        frame="${_YTP_FRAMES[$(( (secs % ${#_YTP_FRAMES[@]}) + 1 ))]}"
         item=$(_ytp_fit_w "$item" "$item_w")
         l1="  ${_YTP_C_VIOLET}${frame}${_YTP_C_RESET} ${_YTP_C_BOLD}${item}${_YTP_C_RESET}"
         l2="${_YTP_C_DIM}$(_ytp_fit "  $detail")${_YTP_C_RESET}"
@@ -279,7 +281,7 @@ _ytp_process_line() {
         m1="${match[1]}"; m2="${match[2]}"
         _YTP_POS="$m1/$m2"
         _YTP_ITEM_SIGNALED=1
-        _YTP_TITLE=""; _YTP_URL=""
+        _YTP_TITLE=""; _YTP_URL=""; _YTP_CACHED=0
         _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
         _YTP_STAGE="подготовка"
         _YTP_LAST_KEY=""
@@ -303,6 +305,7 @@ _ytp_process_line() {
         fpath="${match[1]}"
         fpath=$(_ytp_trim "$fpath")
         base="${fpath:t}"
+        _YTP_CACHED=1
         if [[ -z "$_YTP_BASE" && -z "$_YTP_TITLE" && -n "$base" ]]; then
             _YTP_TITLE="${base%.*}"
         fi
@@ -328,6 +331,7 @@ _ytp_process_line() {
             fi
             _YTP_URL="$u"
             _YTP_STAGE="подготовка"
+            _YTP_CACHED=0
             _YTP_LAST_KEY=""
         fi
         _ytp_draw_live
@@ -354,47 +358,93 @@ _ytp_process_line() {
     if [[ "$line" =~ '^[[:space:]]*(\[[^]]+\][[:space:]]+)?ERROR:[[:space:]]*(.*)$' ]]; then
         m2="${match[2]}"
         [[ -n "$m2" ]] || m2="$line"
+        # Уже скачанный файл мог быть обрезан старыми сегментами SponsorBlock;
+        # не считаем расхождение длительности ошибкой повторного запуска.
+        if (( _YTP_CACHED )) && [[ "$m2" == 'Cannot cut video since the real and expected durations mismatch.'* ]]; then
+            _YTP_IGNORED_ERR=$(( _YTP_IGNORED_ERR + 1 ))
+            return 0
+        fi
         _ytp_error_line "$m2" "$_YTP_ERRFILE"
         return 0
     fi
 }
 
+_ytp_tick() {
+    (( _YTP_DRAWN )) || return 0
+    [[ "${EPOCHSECONDS:-}" == "$_YTP_TICK_SEC" ]] && return 0
+    _YTP_TICK_SEC="${EPOCHSECONDS:-}"
+    _ytp_draw_live
+}
+
 _ytp_filter() {
-    local base="$1" errfile="$2" line
+    local base="$1" errfile="$2" line t0
     _YTP_BASE="$base"
     _YTP_ERRFILE="$errfile"
-    _YTP_TITLE=""; _YTP_URL=""; _YTP_POS=""; _YTP_STAGE=""
+    _YTP_TITLE=""; _YTP_URL=""; _YTP_POS=""; _YTP_STAGE=""; _YTP_CACHED=0
     _YTP_PCT=""; _YTP_DL=""; _YTP_TOTAL=""; _YTP_SPEED=""; _YTP_ETA=""
     _YTP_DRAWN=0; _YTP_LAST_KEY=""
-    _YTP_FRAME_IDX=0
+    _YTP_START_SEC="${EPOCHSECONDS:-0}"
+    _YTP_TICK_SEC="$_YTP_START_SEC"
     _YTP_OWN_IDX=0
     _YTP_OWN_TOTAL="${_YTP_INPUT_TOTAL:-1}"
     _YTP_ITEM_SIGNALED=0
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line//$'\r'/}"
-        [[ -z "$line" ]] && continue
-        _ytp_process_line "$line"
+    _YTP_IGNORED_ERR=0
+    while :; do
+        t0="${EPOCHREALTIME:-0}"
+        if IFS= read -r -t 0.2 line; then
+            line="${line//$'\r'/}"
+            if [[ "$line" == $'__YTP_DONE__\t'* ]]; then
+                break
+            fi
+            [[ -z "$line" ]] && continue
+            _ytp_process_line "$line"
+        else
+            # read -t 0.2: EOF возвращается мгновенно, таймаут — через ~0.2 с
+            if (( ${EPOCHREALTIME:-0} - t0 < 0.05 )); then
+                break
+            fi
+        fi
+        _ytp_tick
     done
     _ytp_clear_live
 }
 
 _ytp_run() {
     local label="$1" errfile="$2"; shift 2
-    local before=0 after=0 rc=0
+    local before=0 after=0 rc=0 ignored=0
+    local rcf="${TMPDIR:-/tmp}/yt-dlp-rc.$$.$RANDOM"
     if [[ -f "$errfile" ]]; then
         before=$(wc -l < "$errfile" 2>/dev/null || true)
         before="${before//[[:space:]]/}"
         [[ "$before" =~ '^[0-9]+$' ]] || before=0
     fi
-    "$@" 2>&1 | _ytp_filter "$label" "$errfile"
-    rc=${pipestatus[1]}
+    rm -f "$rcf"
+    _ytp_filter "$label" "$errfile" < <(
+        "$@" 2>&1
+        local _rc=$?
+        printf '%s\n' "$_rc" >| "$rcf"
+        printf '\n__YTP_DONE__\t%s\n' "$_rc"
+        exit $_rc
+    )
+    if [[ -r "$rcf" ]]; then
+        rc=$(< "$rcf")
+        rm -f "$rcf"
+    else
+        rc=1
+    fi
+    [[ "$rc" =~ '^[0-9]+$' ]] || rc=1
+    ignored=${_YTP_IGNORED_ERR:-0}
     if [[ -f "$errfile" ]]; then
         after=$(wc -l < "$errfile" 2>/dev/null || true)
         after="${after//[[:space:]]/}"
         [[ "$after" =~ '^[0-9]+$' ]] || after=0
     fi
     if (( rc != 0 && after == before )); then
-        printf '%s\t%s\n' "${label:-элемент}" "yt-dlp завершился с кодом $rc" >> "$errfile"
+        if (( ignored > 0 )); then
+            rc=0
+        else
+            printf '%s\t%s\n' "${label:-элемент}" "yt-dlp завершился с кодом $rc" >> "$errfile"
+        fi
     fi
     return $rc
 }
@@ -446,14 +496,19 @@ ya() {
     fi
     local errfile="${TMPDIR:-/tmp}/yt-dlp-progress.$$.$RANDOM"
     : > "$errfile"
+    local archive="${XDG_STATE_HOME:-$HOME/.local/state}/yt-dlp/archive.txt"
+    mkdir -p "${archive:h}" 2>/dev/null || true
     local _YTP_INPUT_TOTAL=$#
     _ytp_run "" "$errfile" yt-dlp \
         -f 'ba[ext=opus]/ba[ext=m4a]/ba' \
+        --extractor-args 'youtube:player_client=tv_samsung' \
         --sponsorblock-remove sponsor,selfpromo,interaction,intro,outro,music_offtopic \
         --embed-thumbnail \
+        --postprocessor-args 'EmbedThumbnail+ffmpeg:-f mp4 -disposition:v:0 attached_pic' \
         --add-metadata \
         --continue \
         --no-overwrites \
+        --download-archive "$archive" \
         --ignore-errors \
         --newline \
         --progress-template "$_ytp_progress_template" \
