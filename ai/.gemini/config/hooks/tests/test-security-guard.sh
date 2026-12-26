@@ -72,6 +72,7 @@ declare -a TOOL_CASES=(
     "allow|read_file|{\"Path\": \"$HOME/dotfiles/AGENTS.md\"}"
     "deny|write_file|{\"Path\": \"$HOME/.bashrc\"}"
     "allow|write_file|{\"Path\": \"$HOME/dotfiles/README.md\"}"
+    "allow|write_file|{\"Path\": \"$HOME/Termux-dotfiles/README.md\"}"
 )
 
 passed=0

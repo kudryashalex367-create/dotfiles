@@ -70,21 +70,23 @@ if tool_name in ("read_file", "write_file", "edit_file"):
             if not is_allowed:
                 reply("deny", "доступ к ~/.gemini запрещён (разрешена только копия в репозитории ai/.gemini/)")
 
-        # write_file / edit_file restrictions: only inside ~/dotfiles, ~/cad-ai, brain or /tmp
+        # write_file / edit_file restrictions: only inside ~/dotfiles, ~/cad-ai, ~/Termux-dotfiles, brain or /tmp
         if tool_name in ("write_file", "edit_file"):
             norm = os.path.realpath(os.path.abspath(os.path.expanduser(fpath)))
             dotfiles_dir = os.path.realpath(os.path.expanduser("~/dotfiles"))
             cad_dir = os.path.realpath(os.path.expanduser("~/cad-ai"))
+            termux_dir = os.path.realpath(os.path.expanduser("~/Termux-dotfiles"))
             allowed_brain = os.path.realpath(os.path.expanduser("~/.gemini/antigravity-cli/brain"))
             tmp_dir = "/tmp"
             is_allowed = (
                 norm.startswith(dotfiles_dir + "/") or norm == dotfiles_dir or
                 norm.startswith(cad_dir + "/") or norm == cad_dir or
+                norm.startswith(termux_dir + "/") or norm == termux_dir or
                 norm.startswith(allowed_brain + "/") or norm == allowed_brain or
                 norm.startswith(tmp_dir + "/") or norm == tmp_dir
             )
             if not is_allowed:
-                reply("deny", f"правка файлов вне ~/dotfiles и ~/cad-ai запрещена ({fpath})")
+                reply("deny", f"правка файлов вне ~/dotfiles, ~/cad-ai и ~/Termux-dotfiles запрещена ({fpath})")
     reply("allow", f"{tool_name} разрешён")
 
 # Non-command tools
